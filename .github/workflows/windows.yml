@@ -1,0 +1,94 @@
+name: Windows
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-cache
+      VCPKG_DISABLE_METRICS: 1
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Use the vcpkg commit pinned by vcpkg.json, so the two cannot drift apart.
+      - name: Read the pinned vcpkg version
+        id: pin
+        run: |
+          echo "commit=$(sed -n 's/.*"builtin-baseline": "\([0-9a-f]*\)".*/\1/p' vcpkg.json)" >> "$GITHUB_OUTPUT"
+          mkdir -p vcpkg-cache
+
+      - uses: actions/checkout@v7
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ steps.pin.outputs.commit }}
+          path: vcpkg
+
+      - name: Bootstrap vcpkg
+        run: ./vcpkg/bootstrap-vcpkg.bat -disableMetrics
+
+      - name: Restore compiled dependencies
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: vcpkg-cache
+          key: vcpkg-windows-${{ hashFiles('vcpkg.json') }}
+
+      - name: Configure (compiles OpenCV when not cached)
+        run: |
+          set -o pipefail
+          cmake -S . -B build -A x64 \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" 2>&1 | tee log.txt
+
+      - name: Save compiled dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: vcpkg-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build build --config Release --parallel 2>&1 | tee log.txt
+
+      - name: Test
+        run: |
+          set -o pipefail
+          ctest --test-dir build -C Release -j 4 --output-on-failure 2>&1 | tee log.txt
+
+      - name: Check that the apps run
+        run: |
+          set -o pipefail
+          mkdir frames
+          {
+            ./build/apps/Release/make_target.exe --id=7 --out=frames/marker.png
+            ./build/apps/Release/calibrate.exe --help > /dev/null
+            ./build/apps/Release/track_demo.exe --images=frames --headless
+          } 2>&1 | tee log.txt
+          grep -q '^0,0.0000,7,' log.txt
+
+      # Shows the cause on the run's summary page without opening the logs.
+      - name: Summarise the failure
+        if: failure()
+        run: |
+          touch log.txt
+          { grep -iE 'error|FAILED|warning C' log.txt || tail -n 15 log.txt; } | head -n 9 |
+            tr -d '\r' | sed 's/%/%25/g; s/^/::error::/'
