@@ -5,6 +5,10 @@
 #include <stdexcept>
 #include <string>
 
+#ifdef __APPLE__
+#include "camera_permission_macos.h"
+#endif
+
 namespace arucotrack {
 
 struct WebcamSource::Impl {
@@ -18,6 +22,7 @@ WebcamSource::WebcamSource(const WebcamConfig& config) : impl_(std::make_unique<
     const int backend = cv::CAP_MSMF;
 #elif defined(__APPLE__)
     const int backend = cv::CAP_AVFOUNDATION;
+    requireCameraPermission();
 #else
     const int backend = cv::CAP_ANY;
 #endif

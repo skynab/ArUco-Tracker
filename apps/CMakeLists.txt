@@ -1,4 +1,4 @@
-foreach(app track_demo calibrate make_target)
+foreach(app track_demo calibrate make_target benchmark)
   add_executable(${app} ${app}.cpp)
   target_include_directories(${app} PRIVATE ${PROJECT_SOURCE_DIR}/src ${OpenCV_INCLUDE_DIRS})
   target_link_libraries(${app} PRIVATE

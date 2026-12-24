@@ -48,8 +48,8 @@ cmake -S . -B build-vcpkg -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsyste
    ```
 
 Options need the `--name=value` form. Use `--camera=1` for another webcam, `--images=folder` to
-read files instead, `--headless` for CSV output, and `--help` for the rest. macOS asks for camera
-access for the terminal on first use.
+read files instead, `--headless` for CSV output, and `--help` for the rest. On first use, macOS
+asks for camera access for the app that started the program; use the Terminal app if no prompt appears.
 
 ## Use the library
 
@@ -84,8 +84,19 @@ returns the other as `alternatePose`.
 | `include/arucotrack/`, `src/` | Core library; no OpenCV types in public headers |
 | `sources/webcam/`, `sources/images/` | Frame sources |
 | `sources/optitrack/` | OptiTrack lens model; the Camera SDK frame source will go here |
-| `apps/` | `track_demo`, `calibrate`, `make_target` |
+| `apps/` | `track_demo`, `calibrate`, `make_target`, `benchmark` |
 | `tests/` | Ray-traced images with known poses; no camera needed |
+
+## Speed
+
+Median time per frame from `./build/apps/benchmark` on an Apple silicon Mac with 10 OpenCV threads,
+for one to ten markers. Add `--threads=1` for single-threaded times, which were about 2-3 times longer.
+
+| Image | Plain background | Cluttered background |
+|---|---|---|
+| 1280x720 | 4-6 ms | 7-8 ms |
+| 1920x1080 | 8-10 ms | 14-16 ms |
+| 2048x2048 | 18-19 ms | 26-28 ms |
 
 ## Status
 
