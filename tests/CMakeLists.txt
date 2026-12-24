@@ -1,0 +1,19 @@
+# Links only the library, so it fails to compile if OpenCV leaks into a public header.
+add_executable(public_headers_test public_headers_test.cpp)
+target_link_libraries(public_headers_test PRIVATE arucotrack::arucotrack)
+arucotrack_target_defaults(public_headers_test)
+add_test(NAME public_headers COMMAND public_headers_test)
+
+add_executable(tracker_test tracker_test.cpp)
+target_include_directories(tracker_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/src ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(tracker_test PRIVATE
+  arucotrack::arucotrack arucotrack_optitrack opencv_core opencv_imgproc opencv_objdetect)
+arucotrack_target_defaults(tracker_test)
+# One CTest entry each, so `ctest -j` runs them side by side.
+foreach(name
+    pinhole_poses distorted_poses optitrack_poses optitrack_formula camera_model_formula
+    multiple_markers image_formats history_prevents_flips duplicate_ids
+    calibration_files invalid_input)
+  add_test(NAME ${name} COMMAND tracker_test ${name})
+endforeach()
