@@ -105,8 +105,11 @@ the vcpkg build of OpenCV 4.14. The vcpkg build links OpenCV, libjpeg-turbo, lib
 statically, and otherwise only macOS system libraries. vcpkg puts each licence in
 `vcpkg_installed/<triplet>/share/<package>/copyright`.
 
-Not yet tried: live webcams, Windows, and real OptiTrack calibrations. There is no Camera SDK
-frame source yet.
+GitHub Actions builds the vcpkg version on Windows (x64), runs the tests and checks that the apps
+start, on every push to `dev`.
+
+Not yet tried: live webcams on any platform, and real OptiTrack calibrations. There is no Camera
+SDK frame source yet.
 
 ## Licence
 
