@@ -1,0 +1,46 @@
+#include "webcam_source.h"
+
+#include <chrono>
+#include <opencv2/videoio.hpp>
+#include <stdexcept>
+#include <string>
+
+namespace arucotrack {
+
+struct WebcamSource::Impl {
+    cv::VideoCapture capture;
+    cv::Mat image;
+    std::uint64_t next = 0;
+};
+
+WebcamSource::WebcamSource(const WebcamConfig& config) : impl_(std::make_unique<Impl>()) {
+#if defined(_WIN32)
+    const int backend = cv::CAP_MSMF;
+#elif defined(__APPLE__)
+    const int backend = cv::CAP_AVFOUNDATION;
+#else
+    const int backend = cv::CAP_ANY;
+#endif
+    if (!impl_->capture.open(config.deviceIndex, backend))
+        throw std::runtime_error("cannot open camera " + std::to_string(config.deviceIndex) +
+                                 " (is it connected, and is camera access allowed?)");
+    impl_->capture.set(cv::CAP_PROP_FRAME_WIDTH, config.width);
+    impl_->capture.set(cv::CAP_PROP_FRAME_HEIGHT, config.height);
+}
+
+WebcamSource::~WebcamSource() = default;
+
+GrabResult WebcamSource::grab(Frame& frame) {
+    if (!impl_->capture.read(impl_->image) || impl_->image.empty()) return GrabResult::End;
+    const cv::Mat& image = impl_->image;
+    if (image.type() != CV_8UC3 && image.type() != CV_8UC1)
+        throw std::runtime_error("the camera returned an unsupported pixel format");
+    const std::chrono::duration<double> now = std::chrono::steady_clock::now().time_since_epoch();
+    frame.image = {image.data, image.cols, image.rows, image.step,
+                   image.channels() == 3 ? PixelFormat::Bgr8 : PixelFormat::Gray8};
+    frame.index = impl_->next++;
+    frame.timestampSeconds = now.count();
+    return GrabResult::Ok;
+}
+
+}  // namespace arucotrack

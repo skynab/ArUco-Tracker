@@ -1,0 +1,23 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "arucotrack",
+  "version": "0.1.0",
+  "license": "BSD-3-Clause",
+  "builtin-baseline": "4a8137c3f270e790e83bf168ca4e7ddd3833e27e",
+  "dependencies": [
+    {
+      "name": "opencv4",
+      "default-features": false,
+      "features": [
+        "calib3d",
+        "highgui",
+        "intrinsics",
+        "jpeg",
+        "png",
+        "thread",
+        { "name": "msmf", "platform": "windows" },
+        { "name": "win32ui", "platform": "windows" }
+      ]
+    }
+  ]
+}
