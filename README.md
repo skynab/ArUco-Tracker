@@ -19,7 +19,7 @@ ctest --test-dir build -j4 --output-on-failure
 
 **Do not ship binaries built against Homebrew's OpenCV:** it depends on a GPL build of FFmpeg.
 For distributable builds use the included `vcpkg.json`, which selects a smaller OpenCV without
-FFmpeg or Qt (not yet tried; see Status):
+FFmpeg or Qt:
 
 ```bash
 cmake -S . -B build-vcpkg -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
@@ -89,9 +89,13 @@ returns the other as `alternatePose`.
 
 ## Status
 
-Built and tested on macOS (Apple silicon) with OpenCV 4.13, using synthetic images. Not yet
-tried: live webcams, Windows, the vcpkg build, and real OptiTrack calibrations. There is no Camera
-SDK frame source yet.
+Built and tested on macOS (Apple silicon) using synthetic images, with Homebrew's OpenCV 4.13 and
+the vcpkg build of OpenCV 4.14. The vcpkg build links OpenCV, libjpeg-turbo, libpng and zlib
+statically, and otherwise only macOS system libraries. vcpkg puts each licence in
+`vcpkg_installed/<triplet>/share/<package>/copyright`.
+
+Not yet tried: live webcams, Windows, and real OptiTrack calibrations. There is no Camera SDK
+frame source yet.
 
 ## Licence
 
