@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "dictionary.h"
+#include "optitrack_camera_model.h"
 
 using namespace arucotrack;
 
@@ -79,17 +80,6 @@ StandardIntrinsics intrinsics(bool distorted) {
     }
     return i;
 }
-
-// Parameterises distorted-to-undistorted directly, like the model in .mcal files.
-class InverseModel final : public ICameraModel {
-public:
-    Point2 pixelToNormalized(const Point2& p) const override {
-        const double x = (p.x - 640) / 1000, y = (p.y - 360) / 1000, r2 = x * x + y * y;
-        const double k = 1 + 0.2 * r2 + 0.05 * r2 * r2;
-        return {x * k, y * k};
-    }
-    double focalLengthPx() const override { return 1000; }
-};
 
 struct Marker {
     int id;
@@ -206,7 +196,30 @@ void checkPoses(const ICameraModel& camera) {
 
 void pinholePoses() { checkPoses(StandardCameraModel(intrinsics(false))); }
 void distortedPoses() { checkPoses(StandardCameraModel(intrinsics(true))); }
-void customModelPoses() { checkPoses(InverseModel()); }
+
+void optitrackPoses() {
+    checkPoses(OptiTrackCameraModel({640, 360, 1000, 1002, 0.2, 0.05, 0, -0.0008, 0.0003}));
+}
+
+// Intrinsics are the example in OptiTrack's .mcal documentation; the expected
+// values come from evaluating its published formula separately, in Python.
+void optitrackFormula() {
+    const OptiTrackCameraModel model({637.832275390625, 510.441009521484375, 1201.796875,
+                                      1203.6328125, 0.107947303735803, -0.099437290976564,
+                                      -0.000059653579376, -0.0008229074672, 0.000262822252969});
+    const Point2 cases[][2] = {
+        {{0, 0}, {-0.5461041716048538, -0.43663627531294813}},
+        {{1279, 0}, {0.5493781203930936, -0.4368957719532033}},
+        {{100, 900}, {-0.4577466639174366, 0.33090130360356446}},
+        {{637.832275390625, 510.441009521484375}, {0, 0}},
+        {{1000, 300}, {0.3050047857400431, -0.1770256819401372}},
+    };
+    for (const auto& [pixel, expected] : cases) {
+        const Point2 actual = model.pixelToNormalized(pixel);
+        CHECK(std::hypot(actual.x - expected.x, actual.y - expected.y) < 1e-12);
+    }
+    CHECK(throws<std::invalid_argument>([] { OptiTrackCameraModel m(OptiTrackIntrinsics{}); }));
+}
 
 // Uses the distortion formula written out by hand, independent of OpenCV.
 void cameraModelMatchesFormula() {
@@ -345,7 +358,8 @@ int main(int argc, char** argv) {
     const std::pair<std::string, void (*)()> tests[] = {
         {"pinhole_poses", pinholePoses},
         {"distorted_poses", distortedPoses},
-        {"custom_model_poses", customModelPoses},
+        {"optitrack_poses", optitrackPoses},
+        {"optitrack_formula", optitrackFormula},
         {"camera_model_formula", cameraModelMatchesFormula},
         {"multiple_markers", multipleMarkersAndCorners},
         {"image_formats", imageFormats},

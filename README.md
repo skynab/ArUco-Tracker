@@ -74,21 +74,24 @@ returns the other as `alternatePose`.
 
 - **Images:** implement `IFrameSource::grab()`. Return `NotReady` when a polled SDK has no new frame.
 - **Lens:** implement `ICameraModel::pixelToNormalized()`, or use `StandardCameraModel` for OpenCV
-  coefficients. OptiTrack `.mcal` coefficients map distorted to undistorted points, the reverse of
-  OpenCV's, so they need their own model rather than being copied into `StandardIntrinsics`.
+  coefficients. For OptiTrack cameras use `OptiTrackCameraModel` with the values from a `.mcal`
+  file's `IntrinsicStandardCameraModel` element. Do not copy them into `StandardIntrinsics`: they
+  map distorted to undistorted points, the reverse of OpenCV's.
 - **Example apps:** create the new source in `makeSource()` in `apps/app_common.h`.
 
 | Path | Contents |
 |---|---|
 | `include/arucotrack/`, `src/` | Core library; no OpenCV types in public headers |
 | `sources/webcam/`, `sources/images/` | Frame sources |
+| `sources/optitrack/` | OptiTrack lens model; the Camera SDK frame source will go here |
 | `apps/` | `track_demo`, `calibrate`, `make_target` |
 | `tests/` | Ray-traced images with known poses; no camera needed |
 
 ## Status
 
 Built and tested on macOS (Apple silicon) with OpenCV 4.13, using synthetic images. Not yet
-tried: live webcams, Windows, and the vcpkg build.
+tried: live webcams, Windows, the vcpkg build, and real OptiTrack calibrations. There is no Camera
+SDK frame source yet.
 
 ## Licence
 

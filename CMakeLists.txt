@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(arucotrack VERSION 0.1.0 LANGUAGES CXX)
 
-option(ARUCOTRACK_BUILD_APPS "Build the webcam/image sources and example apps" ${PROJECT_IS_TOP_LEVEL})
+option(ARUCOTRACK_BUILD_APPS "Build the webcam and image sources and example apps" ${PROJECT_IS_TOP_LEVEL})
 option(ARUCOTRACK_BUILD_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -37,7 +37,9 @@ arucotrack_target_defaults(arucotrack)
 if(ARUCOTRACK_BUILD_APPS)
   find_package(OpenCV 4.7 REQUIRED COMPONENTS
     core imgproc calib3d objdetect imgcodecs videoio highgui)
-  add_subdirectory(sources)
+endif()
+add_subdirectory(sources)
+if(ARUCOTRACK_BUILD_APPS)
   add_subdirectory(apps)
 endif()
 
