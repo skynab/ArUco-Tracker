@@ -51,8 +51,9 @@ cmake -S . -B build-vcpkg -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsyste
 Options need the `--name=value` form. Use `--dict=6x6_250` and the like to choose the marker
 type (see below), `--bodies=grid.yml` to track several markers as one object (see "Objects with
 several markers"), `--camera=1` for another webcam, `--images=folder` to read files instead,
-`--headless` for CSV output, `--frames=300` to stop after that many frames, and `--help` for the
-rest. On first use, macOS asks for camera access for the app that started the program; use the
+`--mcal=system.mcal` (and `--mcal-camera=M21614` if it has several cameras) for images recorded by
+an OptiTrack camera, `--headless` for CSV output, `--frames=300` to stop after that many frames,
+and `--help` for the rest. On first use, macOS asks for camera access for the app that started the program; use the
 Terminal app if no prompt appears.
 
 ### The tracking window
@@ -255,16 +256,17 @@ then adds no install rules unless `ARUCOTRACK_INSTALL` is on.
 
 - **Images:** implement `IFrameSource::grab()`. Return `NotReady` when a polled SDK has no new frame.
 - **Lens:** implement `ICameraModel::pixelToNormalized()`, or use `StandardCameraModel` for OpenCV
-  coefficients. For OptiTrack cameras use `OptiTrackCameraModel` with the values from a `.mcal`
-  file's `IntrinsicStandardCameraModel` element. Do not copy them into `StandardIntrinsics`: they
-  map distorted to undistorted points, the reverse of OpenCV's.
+  coefficients. For OptiTrack cameras, `loadMcal("system.mcal")` reads each camera's serial,
+  image size and lens from a Motive calibration file; build an `OptiTrackCameraModel` from the
+  `intrinsics` of the camera you use. Do not copy the values into `StandardIntrinsics`: they map
+  distorted to undistorted points, the reverse of OpenCV's.
 - **Example apps:** create the new source in `makeSource()` in `apps/app_common.h`.
 
 | Path | Contents |
 |---|---|
 | `include/arucotrack/`, `src/` | Core library; no OpenCV types in public headers |
 | `sources/webcam/`, `sources/images/` | Frame sources |
-| `sources/optitrack/` | OptiTrack lens model; the Camera SDK frame source will go here |
+| `sources/optitrack/` | OptiTrack lens model and `.mcal` reader; the Camera SDK frame source will go here |
 | `apps/` | `track_demo`, `calibrate`, `make_target`, `benchmark` |
 | `tests/` | Ray-traced images with known poses; no camera needed |
 | `tests/package/`, `cmake/` | A project built against the installed package; the package's template |
@@ -297,7 +299,10 @@ the source reports `NotReady` and keeps trying, and reports `End` only once read
 2 seconds in a row (`WebcamConfig::retrySeconds`), as when the camera is unplugged. It does not
 reopen a camera that comes back.
 
-Not yet tried: real OptiTrack calibrations. There is no Camera SDK frame source yet.
+Not yet tried: real OptiTrack calibrations. The `.mcal` reader is tested on a file made from the
+fragments in OptiTrack's documentation, which shows no complete file, not on one exported by
+Motive. It does not read the camera positions, whose units and direction the documentation does
+not give. There is no Camera SDK frame source yet.
 
 ## Resources
 

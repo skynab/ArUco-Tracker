@@ -8,8 +8,10 @@
 #include <csignal>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -20,6 +22,7 @@
 #include "app_common.h"
 #include "arucotrack/smoothing.h"
 #include "arucotrack/tracker.h"
+#include "optitrack_camera_model.h"
 
 using namespace arucotrack;
 
@@ -52,6 +55,34 @@ Vec3 eulerDegrees(const Quaternion& q) {
 }
 
 cv::Point pixel(const Point2& p) { return {cvRound(p.x), cvRound(p.y)}; }
+
+using Projection = std::function<Point2(const Vec3&)>;
+
+// The lens model the tracker uses, and its projection for drawing.
+struct Lens {
+    std::shared_ptr<const ICameraModel> model;
+    Projection project;
+    int width = 0, height = 0;  ///< The image size it is for; 0 for any.
+};
+
+template <typename Model>
+Lens makeLens(const Model& model, int width, int height) {
+    const auto shared = std::make_shared<const Model>(model);
+    return {shared, [shared](const Vec3& p) { return shared->project(p); }, width, height};
+}
+
+// The camera of a Motive calibration with the given serial, or its only camera.
+Lens mcalLens(const std::string& path, const std::string& serial) {
+    const auto cameras = loadMcal(path);
+    std::string serials;
+    for (const OptiTrackCamera& c : cameras) serials += (serials.empty() ? "" : ", ") + c.serial;
+    for (const OptiTrackCamera& c : cameras)
+        if (c.serial == serial || (serial.empty() && cameras.size() == 1))
+            return makeLens(OptiTrackCameraModel(c.intrinsics), c.width, c.height);
+    throw std::runtime_error(serial.empty() ? path + " has several cameras; choose one with "
+                                                     "--mcal-camera: " + serials
+                                            : "no camera " + serial + " in " + path + "; it has " + serials);
+}
 
 // White text with a black outline, readable on any background.
 void label(cv::Mat& image, const std::string& text, cv::Point at, double scale = 0.55,
@@ -133,7 +164,7 @@ const std::pair<const char*, const char*> kHelp[] = {
     {"", "but cannot read."},
 };
 
-void drawMarker(cv::Mat& image, const MarkerObservation& o, const StandardCameraModel& camera,
+void drawMarker(cv::Mat& image, const MarkerObservation& o, const Projection& project,
                 double size, std::optional<double> speedPxPerFrame) {
     const cv::Scalar outline = o.recovered ? cv::Scalar(0, 140, 255) : cv::Scalar(0, 255, 255);
     for (int k = 0; k < 4; ++k)
@@ -144,7 +175,7 @@ void drawMarker(cv::Mat& image, const MarkerObservation& o, const StandardCamera
     for (int axis = 0; axis < 3; ++axis) {
         const Vec3 tip = transform(o.pose, tips[axis]);
         if (tip.z > 0)
-            cv::line(image, pixel(camera.project(o.pose.position)), pixel(camera.project(tip)),
+            cv::line(image, pixel(project(o.pose.position)), pixel(project(tip)),
                      colours[axis], 3);
     }
 
@@ -165,16 +196,16 @@ void drawMarker(cv::Mat& image, const MarkerObservation& o, const StandardCamera
 }
 
 // A body's axes, longer than its markers' and with arrowheads, and its pose below its origin.
-void drawBody(cv::Mat& image, const BodyObservation& b, const StandardCameraModel& camera,
+void drawBody(cv::Mat& image, const BodyObservation& b, const Projection& project,
               double axisLength) {
     if (b.pose.position.z <= 0) return;
-    const cv::Point origin = pixel(camera.project(b.pose.position));
+    const cv::Point origin = pixel(project(b.pose.position));
     const Vec3 tips[] = {{axisLength, 0, 0}, {0, axisLength, 0}, {0, 0, axisLength}};
     const cv::Scalar colours[] = {{0, 0, 255}, {0, 255, 0}, {255, 0, 0}};
     for (int axis = 0; axis < 3; ++axis) {
         const Vec3 tip = transform(b.pose, tips[axis]);
         if (tip.z > 0)
-            cv::arrowedLine(image, origin, pixel(camera.project(tip)), colours[axis], 4, cv::LINE_AA,
+            cv::arrowedLine(image, origin, pixel(project(tip)), colours[axis], 4, cv::LINE_AA,
                             0, 0.15);
     }
     cv::circle(image, origin, 6, {255, 255, 255}, cv::FILLED, cv::LINE_AA);
@@ -218,6 +249,8 @@ int main(int argc, char** argv) try {
         argc, argv,
         std::string("{help h | | show this help }") + app::kSourceKeys + app::dictionaryKey() +
             "{calib            |          | calibration file from the calibrate app }"
+            "{mcal             |          | Motive .mcal calibration, for --images from an OptiTrack camera }"
+            "{mcal-camera      |          | serial of the .mcal camera, when it has several }"
             "{bodies           |          | body file, as make_target --grid writes: tracks its markers as one object }"
             "{size-mm          | 50       | measured marker side length }"
             "{refine           | subpixel | corner refinement: none, subpixel, contour or apriltag }"
@@ -237,7 +270,7 @@ int main(int argc, char** argv) try {
     const auto dictionaryName = args.get<std::string>("dict");
     const bool headless = args.has("headless");
     const bool save = args.has("save");
-    const bool calibrated = args.has("calib");
+    const bool calibrated = args.has("calib") || args.has("mcal");
     const int maxFrames = args.get<int>("frames");
 
     Controls controls;
@@ -284,11 +317,17 @@ int main(int argc, char** argv) try {
             std::fprintf(stderr, "warning: the camera did not accept --gain\n");
     }
 
-    std::optional<StandardCameraModel> camera;
-    if (calibrated)
-        camera.emplace(loadIntrinsics(args.get<std::string>("calib")));
-    else
+    std::optional<Lens> lens;
+    if (args.has("calib") && args.has("mcal")) throw std::runtime_error("use --calib or --mcal, not both");
+    if (args.has("calib")) {
+        const StandardIntrinsics i = loadIntrinsics(args.get<std::string>("calib"));
+        lens = makeLens(StandardCameraModel(i), i.width, i.height);
+    } else if (args.has("mcal")) {
+        lens = mcalLens(args.get<std::string>("mcal"),
+                        args.has("mcal-camera") ? args.get<std::string>("mcal-camera") : "");
+    } else {
         std::fprintf(stderr, "warning: no --calib file; distances are only rough estimates\n");
+    }
 
     if (headless)
         std::printf(
@@ -342,18 +381,21 @@ int main(int argc, char** argv) try {
         }
         const ImageView image{current.data, current.cols, current.rows, current.step,
                               current.channels() == 3 ? PixelFormat::Bgr8 : PixelFormat::Gray8};
-        if (!camera) camera.emplace(guessIntrinsics(image.width, image.height));
-        const StandardIntrinsics& i = camera->intrinsics();
-        if (i.width != image.width || i.height != image.height)
+        if (!lens) {
+            const StandardIntrinsics guess = guessIntrinsics(image.width, image.height);
+            lens = makeLens(StandardCameraModel(guess), guess.width, guess.height);
+        }
+        if (lens->width > 0 && lens->height > 0 &&
+            (lens->width != image.width || lens->height != image.height))
             throw std::runtime_error(cv::format(
-                "the calibration is for %dx%d but the images are %dx%d", i.width, i.height,
-                image.width, image.height));
+                "the calibration is for %dx%d but the images are %dx%d", lens->width,
+                lens->height, image.width, image.height));
 
         // A frozen frame is detected again only after a change: repeating it would age the
         // history that recovery relies on.
         if (fresh || redetect) {
             const auto start = Clock::now();
-            detected = tracker.process(image, *camera);
+            detected = tracker.process(image, *lens->model);
             detectedBodies = tracker.bodyObservations();
             const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             detectionMs = detectionMs == 0 ? ms : 0.9 * detectionMs + 0.1 * ms;
@@ -411,11 +453,11 @@ int main(int argc, char** argv) try {
                 speed = cv::norm(centre - last->second.first) /
                         static_cast<double>(shownFrames - last->second.second);
             if (fresh) lastCentres[o.id] = {centre, shownFrames};
-            drawMarker(annotated, o, *camera, config.markerSizeMeters, speed);
+            drawMarker(annotated, o, lens->project, config.markerSizeMeters, speed);
             recovered += o.recovered;
         }
         for (const auto& b : bodies)
-            drawBody(annotated, b, *camera, 1.5 * config.markerSizeMeters);
+            drawBody(annotated, b, lens->project, 1.5 * config.markerSizeMeters);
         const std::string& markerType = controls.dictionaries[controls.dictionary];
 
         if (save && fresh) {

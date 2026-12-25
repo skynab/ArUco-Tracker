@@ -11,7 +11,7 @@ function(arucotrack_source name)
   arucotrack_target_defaults(arucotrack_${name})
 endfunction()
 
-arucotrack_source(optitrack optitrack/optitrack_camera_model.cpp)
+arucotrack_source(optitrack optitrack/optitrack_camera_model.cpp optitrack/mcal_file.cpp)
 
 if(NOT ARUCOTRACK_BUILD_APPS)
   return()

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <opencv2/imgproc.hpp>
@@ -226,7 +227,105 @@ void optitrackFormula() {
         const Point2 actual = model.pixelToNormalized(pixel);
         CHECK(std::hypot(actual.x - expected.x, actual.y - expected.y) < 1e-12);
     }
+    // project() inverts the formula, out to the corners of the 1280x1024 imager.
+    double worst = 0;
+    for (double u = 0; u <= 1280; u += 64)
+        for (double v = 0; v <= 1024; v += 64) {
+            const Point2 n = model.pixelToNormalized({u, v});
+            const Point2 back = model.project({2 * n.x, 2 * n.y, 2});
+            worst = std::max(worst, std::hypot(back.x - u, back.y - v));
+        }
+    CHECK(worst < 1e-6);
     CHECK(throws<std::invalid_argument>([] { OptiTrackCameraModel m(OptiTrackIntrinsics{}); }));
+}
+
+// The elements and example values of OptiTrack's .mcal documentation, which shows fragments
+// only: the root's name is made up, and TangentialX drops the stray "L75" of the page's value.
+const char* const kMcal = R"(<?xml version="1.0" encoding="UTF-8"?>
+<!-- <Camera Serial="in a comment"> must be ignored -->
+<Calibration>
+  <Cameras>
+    <Camera Serial="M21614">
+      <Properties CameraID="1" ImagerIndex="00" Exposure="250" Threshold="200" Enabled="1"/>
+      <Attributes DeviceName="Prime 13 #21614" Revision="31" Model="0" Group="0"
+                  ImagerPixelWidth="1280" ImagerPixelHeight="1024" RinglightType="2"
+                  RinglightWavelength="-1" FilterSwitchType="1"/>
+      <IntrinsicStandardCameraModel LensCenterX="637.832275390625000"
+          LensCenterY="510.441009521484375" HorizontalFocalLength="1201.796875000000000"
+          VerticalFocalLength="1203.632812500000000" k1="0.107947303735803"
+          k2="-0.099437290976564" k3="-0.000059653579376" TangentialX="-0.0008229074672"
+          TangentialY="0.000262822252969"/>
+      <Extrinsic X="1.221071839332581" Y="1.693764686584473" Z="-0.834836781024933"
+          OrientMatrix0="-0.684483869006766" OrientMatrix1="-0.344133882888445"
+          OrientMatrix2="0.642692542136324" OrientMatrix3="0.188509695729104"
+          OrientMatrix4="0.768044864618728" OrientMatrix5="0.612022205927955"
+          OrientMatrix6="-0.704234284656498" OrientMatrix7="0.540073102997105"
+          OrientMatrix8="-0.460841746951629"/>
+      <CameraHardwareFilters ROIIntrusion="0" ROIGuardBand="0" AspectStep="0"></CameraHardwareFilters>
+    </Camera>
+    <Camera Serial='M21615'>
+      <Attributes DeviceName="Bench &amp; rig &#35;2" ImagerPixelWidth="2048" ImagerPixelHeight="2048"/>
+      <IntrinsicStandardCameraModel LensCenterX="1024" LensCenterY="1020.5"
+          HorizontalFocalLength="1500" VerticalFocalLength="1501" k1="0" k2="0" k3="0"
+          TangentialX="0" TangentialY="0"/>
+    </Camera>
+  </Cameras>
+</Calibration>
+)";
+
+std::string writeTemp(const std::string& name, const std::string& text) {
+    const auto path = (std::filesystem::temp_directory_path() / name).string();
+    std::ofstream(path, std::ios::binary) << text;
+    return path;
+}
+
+// A Motive calibration file gives each camera's lens, which maps pixels as OptiTrack's published
+// formula does; files that are not complete calibrations are refused with a reason.
+void mcalFiles() {
+    const auto path = writeTemp("arucotrack_test.mcal", "\xEF\xBB\xBF" + std::string(kMcal));
+    const auto cameras = loadMcal(path);
+    std::filesystem::remove(path);
+    CHECK(cameras.size() == 2);
+    if (cameras.size() == 2) {
+        const OptiTrackCamera &a = cameras[0], &b = cameras[1];
+        CHECK(a.serial == "M21614" && a.width == 1280 && a.height == 1024);
+        CHECK(b.serial == "M21615" && b.width == 2048 && b.height == 2048);
+        const OptiTrackIntrinsics& i = a.intrinsics;
+        CHECK(i.lensCenterX == 637.832275390625 && i.lensCenterY == 510.441009521484375);
+        CHECK(i.horizontalFocalLength == 1201.796875 && i.verticalFocalLength == 1203.6328125);
+        CHECK(std::abs(i.k1 - 0.107947303735803) < 1e-15 && std::abs(i.k2 + 0.099437290976564) < 1e-15);
+        CHECK(std::abs(i.k3 + 0.000059653579376) < 1e-15);
+        CHECK(std::abs(i.tangentialX + 0.0008229074672) < 1e-15);
+        CHECK(std::abs(i.tangentialY - 0.000262822252969) < 1e-15);
+        CHECK(b.intrinsics.lensCenterY == 1020.5 && b.intrinsics.verticalFocalLength == 1501);
+        // Expected values as in optitrack_formula, from the formula evaluated in Python.
+        const OptiTrackCameraModel model(i);
+        const Point2 n = model.pixelToNormalized({0, 0});
+        CHECK(std::hypot(n.x + 0.5461041716048538, n.y + 0.43663627531294813) < 1e-12);
+    }
+
+    const std::string camera = R"(<Camera Serial="M1">)";
+    const std::string lens = R"(<IntrinsicStandardCameraModel LensCenterX="1" LensCenterY="1"
+        HorizontalFocalLength="900" VerticalFocalLength="900" k1="0" k2="0" k3="0"
+        TangentialX="0" TangentialY="0"/>)";
+    const auto refuses = [](const std::string& text) {
+        const auto file = writeTemp("arucotrack_test_bad.mcal", text);
+        const bool refused = throws<std::runtime_error>([&] { loadMcal(file); });
+        std::filesystem::remove(file);
+        return refused;
+    };
+    CHECK(!refuses("<C>" + camera + lens + "</Camera></C>"));
+    CHECK(refuses("<C/>"));                                             // no cameras
+    CHECK(refuses("<C>" + camera + "</Camera></C>"));                   // no lens
+    CHECK(refuses("<C>" + camera + lens + "</C>"));                     // Camera never closed
+    CHECK(refuses("<C>" + camera + lens));                              // nothing closed
+    CHECK(refuses("<C>" + camera + std::string(lens).replace(lens.find("\"900\""), 5, "\"9x0\"") +
+                  "</Camera></C>"));                                    // not a number
+    CHECK(refuses("<C>" + camera + std::string(lens).replace(lens.find("k3=\"0\""), 6, "") +
+                  "</Camera></C>"));                                    // k3 missing
+    CHECK(refuses("<C>" + camera + "<Bad attr=1/>" + lens + "</Camera></C>"));  // unquoted
+    CHECK(refuses(std::string("\xFF\xFE<\0C\0/\0>\0", 10)));          // UTF-16
+    CHECK(throws<std::runtime_error>([] { loadMcal("no_such_file.mcal"); }));
 }
 
 // Uses the distortion formula written out by hand, independent of OpenCV.
@@ -952,6 +1051,7 @@ int main(int argc, char** argv) {
         {"distorted_poses", distortedPoses},
         {"optitrack_poses", optitrackPoses},
         {"optitrack_formula", optitrackFormula},
+        {"mcal_files", mcalFiles},
         {"camera_model_formula", cameraModelMatchesFormula},
         {"multiple_markers", multipleMarkersAndCorners},
         {"image_formats", imageFormats},

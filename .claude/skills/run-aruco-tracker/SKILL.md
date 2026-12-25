@@ -34,8 +34,8 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 27, and with
-`-j 4` they take about 30 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
+Then run the tests, which use ray-traced images and need no camera. There are 28, and with
+`-j 4` they take 30 to 45 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
 ray-trace 36 frames each:
 
 ```bash
@@ -95,7 +95,7 @@ extension`.
 | App | What to run | Needs a person? |
 |---|---|---|
 | `make_target` | `--id=0 --size-mm=50 --out=marker.png`; `--grid=3x2 --out=grid.png` for a grid and its body file `grid.yml`; `--board --out=board.png` for the calibration board | No |
-| `track_demo` | `--images=<folder> --headless` for CSV; `--bodies=grid.yml` to track a grid as one body; `--smooth` to filter poses over time; `--save=<existing folder>` for annotated frames; no `--images` for the webcam window | Only for the webcam |
+| `track_demo` | `--images=<folder> --headless` for CSV; `--bodies=grid.yml` to track a grid as one body; `--smooth` to filter poses over time; `--mcal=<file>` (with `--mcal-camera=<serial>` if it has several) for images from an OptiTrack camera; `--save=<existing folder>` for annotated frames; no `--images` for the webcam window | Only for the webcam |
 | `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc cancels | Yes: someone moves a printed board |
 | `benchmark` | `--frames=20` for a quick run (about 10 seconds); `--threads=1` for single-threaded times | No |
 
