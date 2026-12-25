@@ -7,10 +7,31 @@
 #include <stdexcept>
 #include <string>
 
+#include "arucotrack/tracker.h"
 #include "image_folder_source.h"
 #include "webcam_source.h"
 
 namespace app {
+
+/// The --dict choices, comma-separated, for help text and errors.
+inline std::string dictionaryList() {
+    std::string list;
+    for (const std::string& name : arucotrack::dictionaryNames())
+        list += (list.empty() ? "" : ", ") + name;
+    return list;
+}
+
+/// A CommandLineParser key for --dict that lists the choices in --help.
+inline std::string dictionaryKey() {
+    return "{dict | 4x4_50 | marker type, as on https://chev.me/arucogen/: " + dictionaryList() +
+           " }";
+}
+
+/// Parses a --dict value, or throws with the list of choices.
+inline arucotrack::Dictionary parseDictionaryArg(const std::string& name) {
+    if (const auto dictionary = arucotrack::parseDictionary(name)) return *dictionary;
+    throw std::runtime_error("unknown marker type " + name + "; use one of " + dictionaryList());
+}
 
 inline const char* kSourceKeys =
     "{camera  | 0    | webcam index }"

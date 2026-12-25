@@ -10,22 +10,39 @@
 
 namespace arucotrack {
 
+/// Marker families: every predefined dictionary in OpenCV. https://chev.me/arucogen/ makes
+/// printable markers for all of them.
 enum class Dictionary {
     Aruco4x4_50,
     Aruco4x4_100,
     Aruco4x4_250,
+    Aruco4x4_1000,
     Aruco5x5_50,
     Aruco5x5_100,
     Aruco5x5_250,
+    Aruco5x5_1000,
     Aruco6x6_50,
     Aruco6x6_100,
     Aruco6x6_250,
+    Aruco6x6_1000,
+    Aruco7x7_50,
+    Aruco7x7_100,
+    Aruco7x7_250,
+    Aruco7x7_1000,
+    ArucoOriginal,
+    ArucoMip36h12,
+    AprilTag16h5,
+    AprilTag25h9,
+    AprilTag36h10,
     AprilTag36h11,
 };
 
-/// Names look like "4x4_50" and "apriltag_36h11".
+/// Names are OpenCV's DICT_ names in lower case without the prefix, such as "4x4_50",
+/// "aruco_original" and "apriltag_36h11".
 std::optional<Dictionary> parseDictionary(const std::string& name);
 std::string toString(Dictionary dictionary);
+/// Every name parseDictionary accepts, in the order of the enum.
+std::vector<std::string> dictionaryNames();
 
 struct TrackerConfig {
     Dictionary dictionary = Dictionary::Aruco4x4_50;

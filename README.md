@@ -47,14 +47,33 @@ cmake -S . -B build-vcpkg -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsyste
    ./build/apps/track_demo --calib=camera.yml --size-mm=50
    ```
 
-Options need the `--name=value` form. Use `--camera=1` for another webcam, `--images=folder` to
-read files instead, `--headless` for CSV output, and `--help` for the rest. On first use, macOS
+Options need the `--name=value` form. Use `--dict=6x6_250` and the like to choose the marker
+type (see below), `--camera=1` for another webcam, `--images=folder` to read files instead,
+`--headless` for CSV output, and `--help` for the rest. On first use, macOS
 asks for camera access for the app that started the program; use the Terminal app if no prompt appears.
+
+## Marker types
+
+`make_target` and `track_demo` take `--dict=<type>`, which defaults to `4x4_50`; the tracker
+finds only markers of the type it is given. The types are OpenCV's predefined dictionaries:
+
+| Family | `--dict` values | Markers |
+|---|---|---|
+| ArUco | `4x4_50` to `7x7_1000`: grid of 4x4, 5x5, 6x6 or 7x7, then 50, 100, 250 or 1000 | As named |
+| Original ArUco | `aruco_original` | 1024 |
+| ArUco MIP | `aruco_mip_36h12` | 250 |
+| AprilTag | `apriltag_16h5`, `apriltag_25h9`, `apriltag_36h10`, `apriltag_36h11` | 30, 35, 2320, 587 |
+
+Smaller sets keep their codes further apart, so they are mistaken for each other or for
+background less often; finer grids need more pixels per marker to read. Choose the smallest set
+with enough IDs and the coarsest grid that does the job. `apriltag_16h5` has only 16 bits and
+gives false detections easily.
 
 ## Use the library
 
 ```cpp
 arucotrack::TrackerConfig config;
+config.dictionary = arucotrack::Dictionary::Aruco4x4_50;
 config.markerSizeMeters = 0.05;
 arucotrack::MarkerTracker tracker(config);
 arucotrack::StandardCameraModel camera(arucotrack::loadIntrinsics("camera.yml"));
@@ -113,6 +132,14 @@ transforms made it hang on opening, so the webcam source turns them off on Windo
 `OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS` is already set.
 
 Not yet tried: real OptiTrack calibrations. There is no Camera SDK frame source yet.
+
+## Resources
+
+- [Online ArUco marker generator](https://chev.me/arucogen/): makes markers of every type
+  above, saved as SVG or printed to PDF from the browser. It was the reference for the list of
+  marker types. Pass the same type to `--dict`, keep a white margin around the printed marker,
+  and give the measured side of its black square as `--size-mm`. `make_target` writes the same
+  markers as PNG files with the margin included.
 
 ## Licence
 

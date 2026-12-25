@@ -14,6 +14,6 @@ arucotrack_target_defaults(tracker_test)
 foreach(name
     pinhole_poses distorted_poses optitrack_poses optitrack_formula camera_model_formula
     multiple_markers image_formats history_prevents_flips duplicate_ids
-    calibration_files invalid_input)
+    calibration_files invalid_input all_dictionaries)
   add_test(NAME ${name} COMMAND tracker_test ${name})
 endforeach()

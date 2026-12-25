@@ -69,9 +69,9 @@ void draw(cv::Mat& image, const MarkerObservation& o, const StandardCameraModel&
 int main(int argc, char** argv) try {
     cv::CommandLineParser args(argc, argv,
                                std::string("{help h | | show this help }") + app::kSourceKeys +
+                                   app::dictionaryKey() +
                                    "{calib    |        | calibration file from the calibrate app }"
                                    "{size-mm  | 50     | measured marker side length }"
-                                   "{dict     | 4x4_50 | marker dictionary }"
                                    "{headless |        | print CSV instead of opening a window }"
                                    "{save     |        | write annotated frames to this existing folder }");
     args.about("Track ArUco markers. Esc or q quits.");
@@ -85,11 +85,9 @@ int main(int argc, char** argv) try {
     const bool calibrated = args.has("calib");
     TrackerConfig config;
     config.markerSizeMeters = args.get<double>("size-mm") / 1000;
+    config.dictionary = app::parseDictionaryArg(dictionaryName);  // before the slow camera open
     const auto source = app::makeSource(args);
     app::checkArgs(args);
-    const auto dictionary = parseDictionary(dictionaryName);
-    if (!dictionary) throw std::runtime_error("unknown dictionary " + dictionaryName);
-    config.dictionary = *dictionary;
 
     std::optional<StandardCameraModel> camera;
     if (calibrated)
@@ -139,6 +137,10 @@ int main(int argc, char** argv) try {
         for (const auto& o : observations) draw(preview, o, *camera, config.markerSizeMeters);
         if (!calibrated)
             cv::putText(preview, "UNCALIBRATED", {20, 40}, cv::FONT_HERSHEY_SIMPLEX, 1, {0, 0, 255}, 2);
+        const std::string markerType = "markers: " + dictionaryName;
+        const cv::Point corner(20, preview.rows - 20);
+        cv::putText(preview, markerType, corner, cv::FONT_HERSHEY_SIMPLEX, 0.7, {0, 0, 0}, 4);
+        cv::putText(preview, markerType, corner, cv::FONT_HERSHEY_SIMPLEX, 0.7, {255, 255, 255}, 2);
         if (save) {
             const auto path = args.get<std::string>("save") +
                               cv::format("/frame_%06llu.png",

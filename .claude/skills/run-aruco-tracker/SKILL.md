@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 12, and they take
+Then run the tests, which use ray-traced images and need no camera. There are 13, and they take
 about 20 seconds:
 
 ```bash
@@ -78,6 +78,12 @@ extension`.
 | `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc cancels | Yes: someone moves a printed board |
 | `benchmark` | `--frames=20` for a quick run (about 10 seconds); `--threads=1` for single-threaded times | No |
 
+`make_target` and `track_demo` take `--dict=<type>` for the marker type: 22 types, from `4x4_50`
+to `7x7_1000`, plus `aruco_original`, `aruco_mip_36h12` and four AprilTag families. `--help` and
+an unknown name both list them all, and the README's "Marker types" section explains them. To
+check a type end to end, make a marker with `make_target --dict=<type>` into an empty folder and
+track that folder with the same `--dict`; a different type finds nothing.
+
 Webcam and image options shared by `track_demo` and `calibrate`: `--camera=<index>` (default 0),
 `--width=` and `--height=` (default 1280x720), `--images=<folder>` of PNG, JPEG or BMP files read
 in name order at 30 frames per second of timestamps.
@@ -95,8 +101,8 @@ ends at `initStream ... MFVideoFormat_RGB32` with no `grabbed frame` lines after
 the variable to 1 brings it back.
 
 `track_demo` with no `--images` opens camera 0 and a window called `track_demo`; Esc or `q`
-quits. It shows anything beyond the `UNCALIBRATED` label only when a marker from the 4x4_50
-dictionary is in view, printed or on a phone screen. The window shows the user's camera, so let
+quits. It finds only markers of the type given by `--dict` (default `4x4_50`, shown in the
+window's bottom-left corner), printed or on a phone screen. The window shows the user's camera, so let
 them look at it rather than taking screenshots, and do not leave it running unattended: start
 it only when they are there, or give them the command.
 

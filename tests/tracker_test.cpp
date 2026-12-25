@@ -351,6 +351,32 @@ void invalidInput() {
     CHECK(!parseDictionary("nonsense"));
 }
 
+// Every marker type parses by name, and its first and last IDs are found face-on.
+void allDictionaries() {
+    const StandardCameraModel camera(intrinsics(false));
+    const std::vector<std::string> names = dictionaryNames();
+    CHECK(names.size() == 22);
+    for (const std::string& name : names) {
+        const auto dictionary = parseDictionary(name);
+        CHECK(dictionary && toString(*dictionary) == name);
+        if (!dictionary) continue;
+        TrackerConfig config;
+        config.dictionary = *dictionary;
+        MarkerTracker tracker(config);
+        const cv::aruco::Dictionary cvDictionary = toOpenCv(*dictionary);
+        for (const int id : {0, cvDictionary.bytesList.rows - 1}) {
+            cv::Mat image(kHeight, kWidth, CV_8UC1, cv::Scalar(235));
+            cv::Mat marker;
+            cv::aruco::generateImageMarker(cvDictionary, id, 252, marker, 1);
+            marker.copyTo(image(cv::Rect(514, 234, 252, 252)));
+            const auto found = tracker.process(view(image), camera);
+            const bool ok = found.size() == 1 && found[0].id == id;
+            if (!ok) std::printf("  %s: ID %d not found\n", name.c_str(), id);
+            CHECK(ok);
+        }
+    }
+}
+
 }  // namespace
 
 // Usage: tracker_test [name]. Without a name, runs everything.
@@ -367,6 +393,7 @@ int main(int argc, char** argv) {
         {"duplicate_ids", duplicateIds},
         {"calibration_files", calibrationFiles},
         {"invalid_input", invalidInput},
+        {"all_dictionaries", allDictionaries},
     };
     int ran = 0;
     for (const auto& [name, test] : tests) {

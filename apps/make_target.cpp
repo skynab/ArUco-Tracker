@@ -11,10 +11,10 @@
 
 int main(int argc, char** argv) try {
     cv::CommandLineParser args(argc, argv,
-                               "{help h    |            | show this help }"
+                               std::string("{help h    |            | show this help }") +
                                "{board     |            | write the calibration board, not a marker }"
-                               "{id        | 0          | marker ID }"
-                               "{dict      | 4x4_50     | marker dictionary }"
+                               "{id        | 0          | marker ID }" +
+                               app::dictionaryKey() +
                                "{size-mm   | 50         | marker side length }"
                                "{square-mm | 35         | calibration board square side }"
                                "{dpi       | 300        | print resolution }"
@@ -39,11 +39,11 @@ int main(int argc, char** argv) try {
         app::makeBoard(sizeMm / 1000)
             .generateImage({side * app::kBoardColumns, side * app::kBoardRows}, image, 0, 1);
     } else {
-        const auto dictionary = arucotrack::parseDictionary(dictionaryName);
-        if (!dictionary) throw std::runtime_error("unknown dictionary " + dictionaryName);
-        const auto cvDictionary = arucotrack::toOpenCv(*dictionary);
-        if (id < 0 || id >= cvDictionary.bytesList.rows)
-            throw std::runtime_error("the ID is not in this dictionary");
+        const auto cvDictionary = arucotrack::toOpenCv(app::parseDictionaryArg(dictionaryName));
+        const int count = cvDictionary.bytesList.rows;
+        if (id < 0 || id >= count)
+            throw std::runtime_error(cv::format("%s has IDs 0 to %d, not %d",
+                                                dictionaryName.c_str(), count - 1, id));
         cv::aruco::generateImageMarker(cvDictionary, id, side, image, 1);
     }
     // Detection needs a white margin.
