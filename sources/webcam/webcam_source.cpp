@@ -1,6 +1,7 @@
 #include "webcam_source.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <opencv2/videoio.hpp>
 #include <stdexcept>
 #include <string>
@@ -20,6 +21,13 @@ struct WebcamSource::Impl {
 WebcamSource::WebcamSource(const WebcamConfig& config) : impl_(std::make_unique<Impl>()) {
 #if defined(_WIN32)
     const int backend = cv::CAP_MSMF;
+    // With Media Foundation's hardware transforms, open() can hang for good (seen with a Logitech
+    // BRIO on Intel HD Graphics 630). OpenCV reads this variable at every open; a value the user
+    // has set is kept.
+    const char* hwTransforms = "OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS";
+    std::size_t length = 0;
+    if (getenv_s(&length, nullptr, 0, hwTransforms) == 0 && length == 0)
+        _putenv_s(hwTransforms, "0");
 #elif defined(__APPLE__)
     const int backend = cv::CAP_AVFOUNDATION;
     requireCameraPermission();

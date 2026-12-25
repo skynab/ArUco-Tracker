@@ -108,8 +108,11 @@ statically, and otherwise only macOS system libraries. vcpkg puts each licence i
 GitHub Actions builds the vcpkg version on Windows (x64), runs the tests and checks that the apps
 start, on every push to `dev`.
 
-Not yet tried: live webcams on any platform, and real OptiTrack calibrations. There is no Camera
-SDK frame source yet.
+A live webcam has been tried only on Windows, with a Logitech BRIO. Media Foundation's hardware
+transforms made it hang on opening, so the webcam source turns them off on Windows unless
+`OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS` is already set.
+
+Not yet tried: real OptiTrack calibrations. There is no Camera SDK frame source yet.
 
 ## Licence
 
