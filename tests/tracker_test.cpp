@@ -13,6 +13,7 @@
 
 #include "dictionary.h"
 #include "optitrack_camera_model.h"
+#include "read_retry.h"
 
 using namespace arucotrack;
 
@@ -454,6 +455,25 @@ void allDictionaries() {
     }
 }
 
+// The webcam waits out failed reads for its retry time, counted from the first failure since
+// the last good read, so a long pause between reads does not count. A limit of 0 ends at once.
+void webcamReadRetry() {
+    ReadRetry retry(2);
+    CHECK(retry.keepTrying(10));
+    CHECK(retry.keepTrying(11.9));
+    CHECK(!retry.keepTrying(12));
+    CHECK(!retry.keepTrying(13));
+    retry.succeeded();
+    CHECK(retry.keepTrying(100));
+    CHECK(retry.keepTrying(101.5));
+    retry.succeeded();
+    CHECK(retry.keepTrying(101.9));
+    CHECK(retry.keepTrying(103.8));
+
+    ReadRetry never(0);
+    CHECK(!never.keepTrying(5));
+}
+
 }  // namespace
 
 // Usage: tracker_test [name]. Without a name, runs everything.
@@ -472,6 +492,7 @@ int main(int argc, char** argv) {
         {"invalid_input", invalidInput},
         {"all_dictionaries", allDictionaries},
         {"recovers_blurred_markers", recoversBlurredMarkers},
+        {"webcam_read_retry", webcamReadRetry},
     };
     int ran = 0;
     for (const auto& [name, test] : tests) {

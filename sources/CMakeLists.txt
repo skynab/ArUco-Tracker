@@ -1,18 +1,25 @@
-# Each source is its own target, so an application links only what it uses.
-add_library(arucotrack_optitrack STATIC optitrack/optitrack_camera_model.cpp)
-target_include_directories(arucotrack_optitrack PUBLIC optitrack)
-target_link_libraries(arucotrack_optitrack PUBLIC arucotrack::arucotrack)
-arucotrack_target_defaults(arucotrack_optitrack)
+# Each source is its own target, so an application links only what it uses. Its header is
+# included by file name, from its folder here and from include/arucotrack/<name> once installed.
+function(arucotrack_source name)
+  add_library(arucotrack_${name} STATIC ${ARGN})
+  add_library(arucotrack::${name} ALIAS arucotrack_${name})
+  set_target_properties(arucotrack_${name} PROPERTIES EXPORT_NAME ${name})
+  target_include_directories(arucotrack_${name} PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/${name}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/arucotrack/${name}>)
+  target_link_libraries(arucotrack_${name} PUBLIC arucotrack::arucotrack)
+  arucotrack_target_defaults(arucotrack_${name})
+endfunction()
+
+arucotrack_source(optitrack optitrack/optitrack_camera_model.cpp)
 
 if(NOT ARUCOTRACK_BUILD_APPS)
   return()
 endif()
 
-add_library(arucotrack_webcam STATIC webcam/webcam_source.cpp)
-target_include_directories(arucotrack_webcam PUBLIC webcam PRIVATE ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(arucotrack_webcam PUBLIC arucotrack::arucotrack
-  PRIVATE opencv_core opencv_videoio)
-arucotrack_target_defaults(arucotrack_webcam)
+arucotrack_source(webcam webcam/webcam_source.cpp)
+target_include_directories(arucotrack_webcam PRIVATE ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(arucotrack_webcam PRIVATE opencv_core opencv_videoio)
 if(APPLE)
   enable_language(OBJCXX)
   target_sources(arucotrack_webcam PRIVATE webcam/camera_permission_macos.mm)
@@ -20,8 +27,6 @@ if(APPLE)
   target_link_libraries(arucotrack_webcam PRIVATE "-framework AVFoundation" "-framework Foundation")
 endif()
 
-add_library(arucotrack_images STATIC images/image_folder_source.cpp)
-target_include_directories(arucotrack_images PUBLIC images PRIVATE ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(arucotrack_images PUBLIC arucotrack::arucotrack
-  PRIVATE opencv_core opencv_imgcodecs)
-arucotrack_target_defaults(arucotrack_images)
+arucotrack_source(images images/image_folder_source.cpp)
+target_include_directories(arucotrack_images PRIVATE ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(arucotrack_images PRIVATE opencv_core opencv_imgcodecs)

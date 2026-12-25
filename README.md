@@ -142,6 +142,32 @@ returns the other as `alternatePose`.
 recovery frames, as described under "Moving markers". `rejectedCandidates()` returns the outlines
 of the last frame that did not decode.
 
+### From another CMake project
+
+Install the libraries, their headers and a CMake package to a folder of your choice:
+
+```bash
+cmake --install build --prefix /path/to/prefix   # add --config Release for Visual Studio builds
+```
+
+Then build the other project with `-DCMAKE_PREFIX_PATH=/path/to/prefix`, using the same OpenCV
+(with vcpkg, the same toolchain file and triplet):
+
+```cmake
+find_package(arucotrack 0.1 REQUIRED)
+target_link_libraries(my_app PRIVATE arucotrack::arucotrack)
+```
+
+`arucotrack::optitrack` adds the OptiTrack lens model, and `arucotrack::webcam` and
+`arucotrack::images` the frame sources, which are installed only when the apps are built.
+Include their headers by file name, such as `#include "webcam_source.h"`. The libraries are
+static and link OpenCV privately, so the package finds OpenCV 4.7+ again for your program to
+link. Debug builds install with a `d` suffix, so both configurations can share a prefix. The apps
+are not installed. `tests/package` is a small project of this kind, which CI builds.
+
+The same targets work when this project is added with `add_subdirectory` or `FetchContent`; it
+then adds no install rules unless `ARUCOTRACK_INSTALL` is on.
+
 ## Add another camera
 
 - **Images:** implement `IFrameSource::grab()`. Return `NotReady` when a polled SDK has no new frame.
@@ -158,6 +184,7 @@ of the last frame that did not decode.
 | `sources/optitrack/` | OptiTrack lens model; the Camera SDK frame source will go here |
 | `apps/` | `track_demo`, `calibrate`, `make_target`, `benchmark` |
 | `tests/` | Ray-traced images with known poses; no camera needed |
+| `tests/package/`, `cmake/` | A project built against the installed package; the package's template |
 
 ## Speed
 
@@ -177,12 +204,15 @@ the vcpkg build of OpenCV 4.14. The vcpkg build links OpenCV, libjpeg-turbo, lib
 statically, and otherwise only macOS system libraries. vcpkg puts each licence in
 `vcpkg_installed/<triplet>/share/<package>/copyright`.
 
-GitHub Actions builds the vcpkg version on Windows (x64), runs the tests and checks that the apps
-start, on every push to `dev`.
+GitHub Actions builds the vcpkg version on Windows (x64), runs the tests, checks that the apps
+start, and builds a separate project against the installed package, on every push to `dev`.
 
 A live webcam has been tried only on Windows, with a Logitech BRIO. Media Foundation's hardware
 transforms made it hang on opening, so the webcam source turns them off on Windows unless
-`OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS` is already set.
+`OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS` is already set. A failed read does not end the stream:
+the source reports `NotReady` and keeps trying, and reports `End` only once reads have failed for
+2 seconds in a row (`WebcamConfig::retrySeconds`), as when the camera is unplugged. It does not
+reopen a camera that comes back.
 
 Not yet tried: real OptiTrack calibrations. There is no Camera SDK frame source yet.
 

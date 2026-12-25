@@ -1,0 +1,10 @@
+# Package for find_package(arucotrack). Targets: arucotrack::arucotrack and arucotrack::optitrack,
+# and, if the apps were built, the frame sources arucotrack::webcam and arucotrack::images.
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+# The libraries are static and link OpenCV privately, so the application links it too.
+find_dependency(OpenCV 4.7 COMPONENTS @ARUCOTRACK_OPENCV_COMPONENTS@)
+
+include("${CMAKE_CURRENT_LIST_DIR}/arucotrackTargets.cmake")
+check_required_components(arucotrack)

@@ -85,6 +85,20 @@ jobs:
           } 2>&1 | tee log.txt
           grep -q '^0,0.0000,7,' log.txt
 
+      # Builds a separate project against the installed package, with the OpenCV built above.
+      - name: Check the installed package
+        run: |
+          set -o pipefail
+          {
+            cmake --install build --config Release --prefix install
+            cmake -S tests/package -B build-package -A x64 \
+              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+              -DVCPKG_INSTALLED_DIR="$(pwd -W)/build/vcpkg_installed" \
+              -DCMAKE_PREFIX_PATH="$(pwd -W)/install"
+            cmake --build build-package --config Release
+            ./build-package/Release/package_test.exe
+          } 2>&1 | tee log.txt
+
       # Shows the cause on the run's summary page without opening the logs.
       - name: Summarise the failure
         if: failure()

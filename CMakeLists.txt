@@ -3,11 +3,13 @@ project(arucotrack VERSION 0.1.0 LANGUAGES CXX)
 
 option(ARUCOTRACK_BUILD_APPS "Build the webcam and image sources and example apps" ${PROJECT_IS_TOP_LEVEL})
 option(ARUCOTRACK_BUILD_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
+option(ARUCOTRACK_INSTALL "Add install rules and a CMake package" ${PROJECT_IS_TOP_LEVEL})
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
+include(GNUInstallDirs)
 
 # 4.7 is the first release with ArucoDetector in the main objdetect module.
 find_package(OpenCV 4.7 REQUIRED COMPONENTS core imgproc calib3d objdetect)
@@ -28,7 +30,9 @@ add_library(arucotrack STATIC
   src/tracker.cpp)
 add_library(arucotrack::arucotrack ALIAS arucotrack)
 target_include_directories(arucotrack
-  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
   PRIVATE ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(arucotrack PRIVATE
   opencv_core opencv_imgproc opencv_calib3d opencv_objdetect)
@@ -46,4 +50,41 @@ endif()
 if(ARUCOTRACK_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+# `cmake --install` writes the libraries, their headers and a package for
+# find_package(arucotrack); the apps are not installed. Each source's header goes in a folder
+# of its own, so it is included by file name, as it is here.
+if(ARUCOTRACK_INSTALL)
+  include(CMakePackageConfigHelpers)
+  set(package_dir ${CMAKE_INSTALL_LIBDIR}/cmake/arucotrack)
+  set(libraries arucotrack arucotrack_optitrack)
+  set(opencv_components core imgproc calib3d objdetect)
+  install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(FILES sources/optitrack/optitrack_camera_model.h
+          DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/arucotrack/optitrack)
+  # The frame sources are built only with the apps.
+  if(ARUCOTRACK_BUILD_APPS)
+    list(APPEND libraries arucotrack_webcam arucotrack_images)
+    list(APPEND opencv_components imgcodecs videoio)
+    install(FILES sources/webcam/webcam_source.h
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/arucotrack/webcam)
+    install(FILES sources/images/image_folder_source.h
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/arucotrack/images)
+  endif()
+  # So that Debug and Release builds can be installed to the same prefix.
+  set_target_properties(${libraries} PROPERTIES DEBUG_POSTFIX d)
+  install(TARGETS ${libraries} EXPORT arucotrackTargets)
+  install(EXPORT arucotrackTargets NAMESPACE arucotrack:: DESTINATION ${package_dir})
+
+  list(JOIN opencv_components " " ARUCOTRACK_OPENCV_COMPONENTS)
+  configure_package_config_file(cmake/arucotrackConfig.cmake.in
+    ${PROJECT_BINARY_DIR}/arucotrackConfig.cmake INSTALL_DESTINATION ${package_dir})
+  # Before 1.0, any minor version may change the interface.
+  write_basic_package_version_file(${PROJECT_BINARY_DIR}/arucotrackConfigVersion.cmake
+    COMPATIBILITY SameMinorVersion)
+  install(FILES
+    ${PROJECT_BINARY_DIR}/arucotrackConfig.cmake
+    ${PROJECT_BINARY_DIR}/arucotrackConfigVersion.cmake
+    DESTINATION ${package_dir})
 endif()

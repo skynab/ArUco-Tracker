@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 14, and they take
+Then run the tests, which use ray-traced images and need no camera. There are 15, and they take
 about 20 seconds:
 
 ```bash
@@ -43,6 +43,19 @@ ctest --test-dir build -C Release -j 4 --output-on-failure   # drop -C Release o
 
 On Windows `ctest` is next to the CMake the script used, in
 `<Visual Studio>/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin`; put that on PATH first.
+
+To check the CMake package as CI does, install to a prefix and build `tests/package` against it
+with the OpenCV already in `build/vcpkg_installed`; `package_test` prints `package ok`. Configure
+it again after installing another configuration: a project configured before the Debug install
+links the Release libraries in Debug and fails with `LNK2038` mismatches.
+
+```bash
+cmake --install build --config Release --prefix install
+cmake -S tests/package -B build-package -A x64 \
+  -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+  -DVCPKG_INSTALLED_DIR="$(pwd -W)/build/vcpkg_installed" -DCMAKE_PREFIX_PATH="$(pwd -W)/install"
+cmake --build build-package --config Release && build-package/Release/package_test.exe
+```
 
 ## 2. Drive it without a camera
 

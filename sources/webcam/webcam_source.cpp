@@ -5,12 +5,23 @@
 #include <opencv2/videoio.hpp>
 #include <stdexcept>
 #include <string>
+#include <thread>
+
+#include "read_retry.h"
 
 #ifdef __APPLE__
 #include "camera_permission_macos.h"
 #endif
 
 namespace arucotrack {
+namespace {
+
+double secondsNow() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+}  // namespace
 
 struct WebcamSource::Impl {
     cv::VideoCapture capture;
@@ -18,9 +29,13 @@ struct WebcamSource::Impl {
     std::uint64_t next = 0;
     double initialGain = 0;
     bool manualExposure = false, gainChanged = false;
+    ReadRetry retry{0};
 };
 
 WebcamSource::WebcamSource(const WebcamConfig& config) : impl_(std::make_unique<Impl>()) {
+    if (!(config.retrySeconds >= 0))
+        throw std::invalid_argument("the webcam's retry time cannot be negative");
+    impl_->retry = ReadRetry(config.retrySeconds);
 #if defined(_WIN32)
     const int backend = cv::CAP_MSMF;
     // With Media Foundation's hardware transforms, open() can hang for good (seen with a Logitech
@@ -70,15 +85,20 @@ bool WebcamSource::setGain(std::optional<double> gain) {
 double WebcamSource::initialGain() const { return impl_->initialGain; }
 
 GrabResult WebcamSource::grab(Frame& frame) {
-    if (!impl_->capture.read(impl_->image) || impl_->image.empty()) return GrabResult::End;
+    if (!impl_->capture.read(impl_->image) || impl_->image.empty()) {
+        if (!impl_->retry.keepTrying(secondsNow())) return GrabResult::End;
+        // A camera that has gone fails every read at once; pause rather than spin meanwhile.
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return GrabResult::NotReady;
+    }
+    impl_->retry.succeeded();
     const cv::Mat& image = impl_->image;
     if (image.type() != CV_8UC3 && image.type() != CV_8UC1)
         throw std::runtime_error("the camera returned an unsupported pixel format");
-    const std::chrono::duration<double> now = std::chrono::steady_clock::now().time_since_epoch();
     frame.image = {image.data, image.cols, image.rows, image.step,
                    image.channels() == 3 ? PixelFormat::Bgr8 : PixelFormat::Gray8};
     frame.index = impl_->next++;
-    frame.timestampSeconds = now.count();
+    frame.timestampSeconds = secondsNow();
     return GrabResult::Ok;
 }
 

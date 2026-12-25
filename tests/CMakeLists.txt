@@ -5,8 +5,9 @@ arucotrack_target_defaults(public_headers_test)
 add_test(NAME public_headers COMMAND public_headers_test)
 
 add_executable(tracker_test tracker_test.cpp)
+# sources/webcam for read_retry.h, which needs no camera or library.
 target_include_directories(tracker_test PRIVATE
-  ${PROJECT_SOURCE_DIR}/src ${OpenCV_INCLUDE_DIRS})
+  ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/sources/webcam ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(tracker_test PRIVATE
   arucotrack::arucotrack arucotrack_optitrack opencv_core opencv_imgproc opencv_objdetect)
 arucotrack_target_defaults(tracker_test)
@@ -14,6 +15,7 @@ arucotrack_target_defaults(tracker_test)
 foreach(name
     pinhole_poses distorted_poses optitrack_poses optitrack_formula camera_model_formula
     multiple_markers image_formats history_prevents_flips duplicate_ids
-    calibration_files invalid_input all_dictionaries recovers_blurred_markers)
+    calibration_files invalid_input all_dictionaries recovers_blurred_markers
+    webcam_read_retry)
   add_test(NAME ${name} COMMAND tracker_test ${name})
 endforeach()
