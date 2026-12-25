@@ -44,11 +44,31 @@ std::string toString(Dictionary dictionary);
 /// Every name parseDictionary accepts, in the order of the enum.
 std::vector<std::string> dictionaryNames();
 
+/// How the detector refines corner positions once it has decoded a marker.
+enum class CornerRefinement {
+    None,
+    Subpixel,  ///< Fast and precise on sharp images.
+    Contour,   ///< Fits lines to the edges; copes better with blur and lens distortion.
+    AprilTag,  ///< AprilTag's method; slowest.
+};
+
 struct TrackerConfig {
     Dictionary dictionary = Dictionary::Aruco4x4_50;
 
     /// Side of the printed black square, excluding the white margin.
     double markerSizeMeters = 0.05;
+
+    CornerRefinement cornerRefinement = CornerRefinement::Subpixel;
+
+    /// Largest adaptive-threshold window in pixels, at least 3; windows run from 3 up to it in
+    /// steps of 10. Larger windows find more blurred and very large markers, at some cost in
+    /// time. OpenCV's default is 23.
+    int thresholdWindowMax = 23;
+
+    /// For how many frames a marker that stops decoding, as under motion blur, is followed
+    /// through undecoded outlines near where it was heading. 0 turns this off. See
+    /// MarkerObservation::recovered.
+    int recoveryFrames = 10;
 
     /// The two candidate poses count as ambiguous when the worse error is below
     /// ambiguityRatio times the better one, or below ambiguityFloorPx. Keep the
@@ -72,8 +92,12 @@ public:
     /// Processes the next frame. Throws std::invalid_argument on a malformed image.
     std::vector<MarkerObservation> process(const ImageView& image, const ICameraModel& camera);
 
-    /// Forgets the history used to resolve ambiguous poses.
+    /// Forgets the history used to resolve ambiguous poses and recover markers.
     void reset();
+
+    /// Quadrilaterals found in the last frame that did not decode as markers, in pixels.
+    /// Useful for showing why a marker is missed.
+    const std::vector<std::array<Point2, 4>>& rejectedCandidates() const;
 
 private:
     struct Impl;

@@ -84,6 +84,7 @@ StandardIntrinsics intrinsics(bool distorted) {
 struct Marker {
     int id;
     Pose pose;
+    double marginCells = 1;  ///< White margin around the black square, in cells.
 };
 
 cv::Mat render(const std::vector<Marker>& markers, const ICameraModel& camera, double noise = 0,
@@ -94,12 +95,14 @@ cv::Mat render(const std::vector<Marker>& markers, const ICameraModel& camera, d
     struct Plane {
         cv::Mat bits;
         Vec3 origin, x, y, z;
+        double margin;
     };
     std::vector<Plane> planes;
     for (const Marker& m : markers) {
         Plane p;
         cv::aruco::generateImageMarker(toOpenCv(Dictionary::Aruco4x4_50), m.id, 6, p.bits, 1);
         p.origin = m.pose.position;
+        p.margin = m.marginCells;
         p.x = rotate(m.pose.rotation, {1, 0, 0});
         p.y = rotate(m.pose.rotation, {0, 1, 0});
         p.z = rotate(m.pose.rotation, {0, 0, 1});
@@ -118,7 +121,8 @@ cv::Mat render(const std::vector<Marker>& markers, const ICameraModel& camera, d
                 const double dx = centre.x - p.origin.x / p.origin.z;
                 const double dy = centre.y - p.origin.y / p.origin.z;
                 // The tile's half diagonal is about 0.012 in normalised units.
-                if (std::hypot(dx, dy) < 1.2 * kSize / p.origin.z + 0.02)
+                const double reach = std::max(1.2, 1.7 * (0.5 + p.margin / 6)) * kSize;
+                if (std::hypot(dx, dy) < reach / p.origin.z + 0.02)
                     nearMarker.at<std::uint8_t>(row, col) = 1;
             }
         }
@@ -139,7 +143,8 @@ cv::Mat render(const std::vector<Marker>& markers, const ICameraModel& camera, d
                                  depth - p.origin.z};
                     const double mx = (dot(d, p.x) / kSize + 0.5) * 6;
                     const double my = (0.5 - dot(d, p.y) / kSize) * 6;
-                    if (mx < -1 || my < -1 || mx >= 7 || my >= 7) continue;
+                    if (mx < -p.margin || my < -p.margin || mx >= 6 + p.margin || my >= 6 + p.margin)
+                        continue;
                     const bool inside = mx >= 0 && my >= 0 && mx < 6 && my < 6;
                     value = inside && p.bits.at<std::uint8_t>(int(my), int(mx)) == 0 ? 20 : 235;
                 }
@@ -351,6 +356,78 @@ void invalidInput() {
     CHECK(!parseDictionary("nonsense"));
 }
 
+// A marker moving sideways is decoded while sharp, then smeared by motion blur that stops it
+// decoding. Recovery follows it for at most recoveryFrames frames and stops once it has gone.
+// With a one-cell margin, heavy blur merges the margin with the marker's edge; recovery must
+// then find nothing rather than take the margin's larger outline for the marker.
+void recoversBlurredMarkers() {
+    const StandardCameraModel camera(intrinsics(false));
+    constexpr int kBlurred = 6;
+    std::vector<Vec3> truth;
+    std::vector<cv::Mat> wide, narrow;  // margins of 1.5 cells, as make_target prints, and 1
+    for (int f = 0; f <= kBlurred; ++f) {
+        truth.push_back({-0.09 + 0.012 * f, 0.02, 0.5});  // 24 px per frame
+        const Pose pose = makePose(truth.back(), 10, 15, 5);
+        wide.push_back(render({{3, pose, 1.5}}, camera));
+        narrow.push_back(render({{3, pose, 1.0}}, camera));
+    }
+    const cv::Mat empty(kHeight, kWidth, CV_8UC1, cv::Scalar(120));
+
+    struct Result {
+        int found = 0, recovered = 0, recoveredLate = 0;
+        double worstErrorM = 0;
+    };
+    const auto run = [&](const std::vector<cv::Mat>& sharp, int blurPx, int recoveryFrames) {
+        TrackerConfig config;
+        config.recoveryFrames = recoveryFrames;
+        MarkerTracker tracker(config);
+        Result r;
+        int lastDecoded = 0;
+        for (int f = 0; f <= kBlurred; ++f) {
+            cv::Mat image = sharp[f].clone();
+            if (f > 0) cv::blur(image, image, {blurPx, 1});  // horizontal smear
+            const auto observed = tracker.process(view(image), camera);
+            for (const auto& o : observed) {
+                if (o.id != 3) continue;
+                ++r.found;
+                if (!o.recovered) {
+                    lastDecoded = f;
+                    continue;
+                }
+                ++r.recovered;
+                if (f - lastDecoded > recoveryFrames) ++r.recoveredLate;
+                r.worstErrorM = std::max(r.worstErrorM, distance(o.pose.position, truth[f]));
+            }
+        }
+        CHECK(tracker.process(view(empty), camera).empty());
+        return r;
+    };
+
+    const Result off = run(wide, 16, 0), on = run(wide, 16, 10), limited = run(wide, 16, 2);
+    std::printf("  16 px blur: found %d/%d without recovery, %d/%d with (%d recovered, worst %.1f mm)\n",
+                off.found, kBlurred + 1, on.found, kBlurred + 1, on.recovered,
+                on.worstErrorM * 1000);
+    CHECK(off.recovered == 0);
+    CHECK(off.found < kBlurred + 1);  // otherwise this test exercises nothing
+    CHECK(on.found == kBlurred + 1);
+    // Blur widens the outline, so recovered markers look nearer; taking the margin's outline
+    // instead would put them about 150 mm off.
+    CHECK(on.worstErrorM < 0.05);
+    CHECK(limited.recoveredLate == 0);
+    CHECK(limited.found < on.found);
+
+    for (const int blur : {24, 32}) {
+        const Result heavy = run(wide, blur, 10);
+        std::printf("  %d px blur: found %d/%d (%d recovered, worst %.1f mm)\n", blur, heavy.found,
+                    kBlurred + 1, heavy.recovered, heavy.worstErrorM * 1000);
+        CHECK(heavy.worstErrorM < 0.05);
+    }
+    const Result merged = run(narrow, 22, 10);
+    std::printf("  one-cell margin, 22 px blur: %d recovered, worst %.1f mm\n", merged.recovered,
+                merged.worstErrorM * 1000);
+    CHECK(merged.worstErrorM < 0.05);
+}
+
 // Every marker type parses by name, and its first and last IDs are found face-on.
 void allDictionaries() {
     const StandardCameraModel camera(intrinsics(false));
@@ -394,6 +471,7 @@ int main(int argc, char** argv) {
         {"calibration_files", calibrationFiles},
         {"invalid_input", invalidInput},
         {"all_dictionaries", allDictionaries},
+        {"recovers_blurred_markers", recoversBlurredMarkers},
     };
     int ran = 0;
     for (const auto& [name, test] : tests) {

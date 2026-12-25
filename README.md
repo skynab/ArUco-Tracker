@@ -49,8 +49,57 @@ cmake -S . -B build-vcpkg -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsyste
 
 Options need the `--name=value` form. Use `--dict=6x6_250` and the like to choose the marker
 type (see below), `--camera=1` for another webcam, `--images=folder` to read files instead,
-`--headless` for CSV output, and `--help` for the rest. On first use, macOS
-asks for camera access for the app that started the program; use the Terminal app if no prompt appears.
+`--headless` for CSV output, `--frames=300` to stop after that many frames, and `--help` for the
+rest. On first use, macOS asks for camera access for the app that started the program; use the
+Terminal app if no prompt appears.
+
+### The tracking window
+
+`track_demo`'s window shows each setting beside the keys that change it, and `h` shows or hides
+the full list. The settings change while it runs, and each also has a command-line option:
+
+| Keys | Setting | Option |
+|---|---|---|
+| `d`, `D` | Next or previous marker type | `--dict` |
+| `r` | Corner refinement: none, subpixel, contour or apriltag | `--refine` |
+| `w` | Largest threshold window, 23 or 53 pixels | `--threshold-window` |
+| `k` | Recovery of blurred markers, on or off | `--recovery-frames` |
+| `e`, `[`, `]` | Webcam exposure: automatic or manual, shorter or longer | `--exposure` |
+| `-`, `=` | Webcam gain | `--gain` |
+
+`c` outlines in magenta the shapes the detector found but could not decode, space pauses, `s`
+saves a snapshot, and Esc or `q` quits. The panel also shows the camera's frame rate and
+brightness, the detection time, and how many markers were found and recovered; each marker's
+label gives its speed in pixels per frame. While the frame is paused, a change detects the frozen
+frame again, without the motion history that recovery needs. With `--images`, the window stays on
+the last image until you quit.
+
+The webcam's own exposure and gain are put back when `track_demo` quits, also after Ctrl+C, but
+not if the process is killed.
+
+## Moving markers
+
+A marker that moves while the camera exposes a frame is smeared along its path. Once the smear
+is longer than about one cell of the marker's grid, its bits can no longer be read, and the
+marker drops out until it slows down. In indoor light a webcam's automatic exposure is often a
+full frame time, 33 ms at 30 frames per second, so a marker crossing the image at 400 pixels per
+second smears by 13 pixels, which is where a 100-pixel marker starts to drop out.
+
+- **Recovery**, on by default, follows a marker that stops decoding through outlines the
+  detector found near where it was heading, for up to 10 frames. Such observations have
+  `recovered` set (orange in the window, a 1 in the CSV's `recovered` column); their corners are
+  less precise, and blur widens them, so the marker looks slightly nearer than it is. It needs a
+  white margin around the black square of at least a quarter of its side, as `make_target`
+  prints: under heavy blur a narrower margin merges with the marker's edge.
+- **A larger threshold window** (`w`, `--threshold-window=53`) decodes more blurred markers, at
+  some cost in time.
+- **A shorter exposure** (`[`, `--exposure=-7` for 1/128 s) blurs less, but the image gets darker:
+  add light, or gain, which also adds noise.
+- **Bigger markers and coarser grids** have bigger cells, which tolerate longer smears.
+
+In synthetic tests with a 1280x720 image, 12 pixels of blur already stopped 29% of markers
+decoding and 16 pixels stopped 62%, while recovery kept all of them in a test of 16 pixels of
+blur, to within 32 mm at 0.5 m.
 
 ## Marker types
 
@@ -88,6 +137,10 @@ are +X right, +Y up, +Z out of the printed face.
 A single flat marker can fit two poses equally well when it is small or nearly face-on. Such
 results have `ambiguous` set; the tracker then picks the pose closest to the previous frame and
 returns the other as `alternatePose`.
+
+`TrackerConfig` also sets the corner refinement, the largest threshold window and the number of
+recovery frames, as described under "Moving markers". `rejectedCandidates()` returns the outlines
+of the last frame that did not decode.
 
 ## Add another camera
 

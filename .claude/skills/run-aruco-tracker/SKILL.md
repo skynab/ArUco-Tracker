@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 13, and they take
+Then run the tests, which use ray-traced images and need no camera. There are 14, and they take
 about 20 seconds:
 
 ```bash
@@ -101,22 +101,42 @@ ends at `initStream ... MFVideoFormat_RGB32` with no `grabbed frame` lines after
 the variable to 1 brings it back.
 
 `track_demo` with no `--images` opens camera 0 and a window called `track_demo`; Esc or `q`
-quits. It finds only markers of the type given by `--dict` (default `4x4_50`, shown in the
-window's bottom-left corner), printed or on a phone screen. The window shows the user's camera, so let
-them look at it rather than taking screenshots, and do not leave it running unattended: start
-it only when they are there, or give them the command.
+quits. It finds only markers of the type given by `--dict` (default `4x4_50`), printed or on a
+phone screen. The window shows the user's camera, so let them look at it rather than taking
+screenshots, and do not leave it running unattended: start it only when they are there, or
+give them the command.
 
-To check the camera without a window, run headless for a fixed time:
+To check the camera without a window, stop after a number of frames:
 
 ```bash
-timeout -k 3 20 build/apps/Release/track_demo --headless
+build/apps/Release/track_demo --headless --frames=90
 ```
 
-It prints one CSV row per marker per frame. The header and warning can stay buffered, and be
-lost when `timeout` stops the program, if no marker is seen; add `OPENCV_LOG_LEVEL=DEBUG` and
-count `grabbed frame` lines to prove frames arrive. A camera that cannot be opened ends it with
-`error: cannot open camera 0`. Keep `-k 3`: once frames are flowing, a plain `timeout` did not
-stop it on time.
+It prints one CSV row per marker per frame, with a `recovered` column last. Add
+`OPENCV_LOG_LEVEL=DEBUG` and count `grabbed frame` lines to prove frames arrive when no marker is
+in view. A camera that cannot be opened ends it with `error: cannot open camera 0`. Prefer
+`--frames` to `timeout`: `--exposure` and `--gain` change the camera itself, which `track_demo`
+puts back when it exits normally or on Ctrl+C or Ctrl+Break, but not when it is killed, and
+`timeout`, `TaskStop` and Git Bash's `kill` all kill it. A camera left on manual exposure then
+gives dark or blurred images in every program until its exposure is set back to automatic, for
+example with the camera maker's app. Git Bash cannot send Ctrl+C to a Windows program; a test of
+the Ctrl+C path needs `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)` on a child started with
+`CREATE_NEW_PROCESS_GROUP`.
+
+### The window's controls
+
+The status panel shows each setting with its keys; `h` lists them all. Keys are letters and
+punctuation (`d r w k c e [ ] - = s h`, space), which the background computer-use tools cannot
+send, so to try them either get full-screen control approved or ask the user to press them. To
+look at the window without a camera, make an image sequence and open it with `--images`: the
+window stays on the last image. Markers recovered through blur have orange outlines and
+`(recovered)` in their labels; `c` draws the undecoded outlines in magenta.
+
+To show recovery headless, make a sequence of a marker that is sharp in its first frame and
+smeared in the rest, by more than about one cell, and compare the CSV with and without
+`--recovery-frames=0`: with recovery every frame has a row, with `recovered` set to 1 after the
+first; without it only the first frame has one. Recovery needs a white margin of at least a
+quarter of the marker's side around it.
 
 Pass `--calib=camera.yml` from `calibrate` for real distances; its image size must match the
 camera's, or `track_demo` stops with an error naming both sizes.
@@ -127,8 +147,10 @@ camera's, or `track_demo` stops with an error naming both sizes.
   `microsoft/vcpkg` registry at the commit pinned in `vcpkg.json`.
 - **No Visual Studio found:** install Visual Studio or its Build Tools with the "Desktop
   development with C++" workload, which includes CMake and vcpkg.
-- **`track_demo` exits at once in a window with `--images`:** expected; it closes when the folder
-  runs out. Use `--save` to keep frames.
+- **A recovered marker looks much nearer than it is:** the tracker took the outline of its white
+  margin for the marker. It accepts outlines up to 1.3 times the marker's size to prevent this;
+  check `minMarkerDistanceRate` in `src/tracker.cpp` is still 0.05, or OpenCV merges the two
+  outlines and reports only the margin's.
 - **macOS:** the steps come from the README and have not been run by this skill. Install with
   `brew install cmake ninja opencv`. Builds against Homebrew's OpenCV are for development only,
   because it links a GPL FFmpeg. On first webcam use macOS asks for camera access for the app

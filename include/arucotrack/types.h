@@ -60,6 +60,11 @@ struct MarkerObservation {
     /// True when the image alone cannot reliably separate `pose` from
     /// `alternatePose`. The choice then relied on tracking history, if any.
     bool ambiguous = false;
+
+    /// True when the marker could not be decoded in this frame, typically because of motion
+    /// blur, and was matched instead to an undecoded outline of the right size where it was
+    /// heading. Its ID comes from earlier frames, and its corners are less precise.
+    bool recovered = false;
 };
 
 Vec3 rotate(const Quaternion& q, const Vec3& v);

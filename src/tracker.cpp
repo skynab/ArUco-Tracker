@@ -103,16 +103,89 @@ double angleBetween(const Quaternion& a, const Quaternion& b) {
     return 2 * std::atan2(std::sqrt(x * x + y * y + z * z), std::abs(w));
 }
 
+namespace {
+
+using Quad = std::array<Point2, 4>;
+
+Point2 centre(const Quad& q) {
+    return {(q[0].x + q[1].x + q[2].x + q[3].x) / 4, (q[0].y + q[1].y + q[2].y + q[3].y) / 4};
+}
+
+double distance(const Point2& a, const Point2& b) { return std::hypot(a.x - b.x, a.y - b.y); }
+
+double meanEdge(const Quad& q) {
+    double sum = 0;
+    for (int k = 0; k < 4; ++k) sum += distance(q[k], q[(k + 1) % 4]);
+    return sum / 4;
+}
+
+Quad toQuad(const std::vector<cv::Point2f>& corners) {
+    Quad q;
+    for (int k = 0; k < 4; ++k) q[k] = {corners[k].x, corners[k].y};
+    return q;
+}
+
+bool inside(const Point2& p, const Quad& q) {
+    const std::vector<cv::Point2f> polygon = {{float(q[0].x), float(q[0].y)}, {float(q[1].x), float(q[1].y)},
+                                              {float(q[2].x), float(q[2].y)}, {float(q[3].x), float(q[3].y)}};
+    return cv::pointPolygonTest(polygon, cv::Point2f(float(p.x), float(p.y)), false) >= 0;
+}
+
+// The corner order of `candidate`, among its rotations and both windings, that lies closest
+// to `expected`; also returns the mean corner distance.
+std::pair<Quad, double> align(const Quad& candidate, const Quad& expected) {
+    Quad best{};
+    double bestError = std::numeric_limits<double>::infinity();
+    for (int direction : {1, -1})
+        for (int start = 0; start < 4; ++start) {
+            Quad q;
+            double error = 0;
+            for (int k = 0; k < 4; ++k) {
+                q[k] = candidate[((start + direction * k) % 4 + 4) % 4];
+                error += distance(q[k], expected[k]);
+            }
+            if (error < bestError) {
+                bestError = error;
+                best = q;
+            }
+        }
+    return {best, bestError / 4};
+}
+
+int toOpenCv(CornerRefinement refinement) {
+    switch (refinement) {
+        case CornerRefinement::None: return cv::aruco::CORNER_REFINE_NONE;
+        case CornerRefinement::Subpixel: return cv::aruco::CORNER_REFINE_SUBPIX;
+        case CornerRefinement::Contour: return cv::aruco::CORNER_REFINE_CONTOUR;
+        case CornerRefinement::AprilTag: return cv::aruco::CORNER_REFINE_APRILTAG;
+    }
+    throw std::invalid_argument("unknown corner refinement");
+}
+
+// A recovered marker may have been missed for at most this many frames in a row.
+constexpr std::uint64_t kMaxRecoveryGap = 3;
+
+}  // namespace
+
 struct MarkerTracker::Impl {
     struct History {
         Quaternion rotation;
-        std::uint64_t frame = 0;
+        Quad corners{};
+        Point2 velocity;  ///< Pixels per frame, of the centre.
+        std::uint64_t frame = 0;         ///< Last frame seen, decoded or recovered.
+        std::uint64_t decodedFrame = 0;  ///< Last frame decoded.
     };
 
     TrackerConfig config;
     cv::aruco::ArucoDetector detector;
     std::unordered_map<int, History> history;
+    std::vector<Quad> rejected;
     std::uint64_t frame = 0;
+
+    std::optional<MarkerObservation> observe(int id, const Quad& corners, bool unique,
+                                             bool recovered, const ICameraModel& camera);
+    void recover(const std::vector<int>& decodedIds, std::vector<MarkerObservation>& observations,
+                 const ICameraModel& camera);
 };
 
 MarkerTracker::MarkerTracker(const TrackerConfig& config) : impl_(std::make_unique<Impl>()) {
@@ -120,8 +193,18 @@ MarkerTracker::MarkerTracker(const TrackerConfig& config) : impl_(std::make_uniq
         throw std::invalid_argument("marker size must be positive");
     if (!(config.ambiguityRatio >= 1) || !(config.ambiguityFloorPx >= 0) || config.historyFrames < 0)
         throw std::invalid_argument("invalid ambiguity settings");
+    if (config.thresholdWindowMax < 3)
+        throw std::invalid_argument("the largest threshold window must be at least 3 pixels");
+    if (config.recoveryFrames < 0)
+        throw std::invalid_argument("recovery frames cannot be negative");
     cv::aruco::DetectorParameters parameters;
-    parameters.cornerRefinementMethod = cv::aruco::CORNER_REFINE_SUBPIX;
+    parameters.cornerRefinementMethod = toOpenCv(config.cornerRefinement);
+    parameters.adaptiveThreshWinSizeMax = config.thresholdWindowMax;
+    // OpenCV merges outlines whose corners are closer than this share of the perimeter and
+    // reports only the largest. At its default of 0.125, a marker's outline merges with that of
+    // a white margin with dark surroundings (a phone screen in its bezel, say), so a blurred
+    // marker shows up only as the margin and cannot be recovered. 0.05 was OpenCV's old default.
+    parameters.minMarkerDistanceRate = 0.05;
     impl_->config = config;
     impl_->detector = cv::aruco::ArucoDetector(toOpenCv(config.dictionary), parameters);
 }
@@ -131,6 +214,107 @@ MarkerTracker::MarkerTracker(MarkerTracker&&) noexcept = default;
 MarkerTracker& MarkerTracker::operator=(MarkerTracker&&) noexcept = default;
 
 void MarkerTracker::reset() { impl_->history.clear(); }
+
+const std::vector<std::array<Point2, 4>>& MarkerTracker::rejectedCandidates() const {
+    return impl_->rejected;
+}
+
+std::optional<MarkerObservation> MarkerTracker::Impl::observe(int id, const Quad& corners,
+                                                              bool unique, bool recovered,
+                                                              const ICameraModel& camera) {
+    MarkerObservation o;
+    o.id = id;
+    o.corners = corners;
+    o.recovered = recovered;
+    Corners normalized;
+    for (std::size_t k = 0; k < 4; ++k) {
+        const Point2 n = camera.pixelToNormalized(corners[k]);
+        normalized[k] = {n.x, n.y};
+    }
+
+    auto candidates = solve(normalized, config.markerSizeMeters, camera.focalLengthPx());
+    if (candidates.empty()) return std::nullopt;
+
+    if (candidates.size() > 1) {
+        o.ambiguous = candidates[1].errorPx <= std::max(config.ambiguityFloorPx,
+                                                        config.ambiguityRatio * candidates[0].errorPx);
+        const auto previous = history.find(id);
+        if (o.ambiguous && unique && previous != history.end()) {
+            const Quaternion& last = previous->second.rotation;
+            if (angleBetween(candidates[1].pose.rotation, last) <
+                angleBetween(candidates[0].pose.rotation, last))
+                std::swap(candidates[0], candidates[1]);
+        }
+        o.alternatePose = candidates[1].pose;
+        o.alternateReprojectionErrorPx = candidates[1].errorPx;
+    }
+    o.pose = candidates[0].pose;
+    o.reprojectionErrorPx = candidates[0].errorPx;
+
+    // Two markers sharing an ID cannot be told apart, so history is useless.
+    if (!unique) {
+        history.erase(id);
+        return o;
+    }
+    History& h = history[id];
+    const Point2 now = centre(corners);
+    if (h.frame != 0) {
+        const Point2 before = centre(h.corners);
+        const double frames = static_cast<double>(frame - h.frame);
+        h.velocity = {(now.x - before.x) / frames, (now.y - before.y) / frames};
+    }
+    h.rotation = o.pose.rotation;
+    h.corners = corners;
+    h.frame = frame;
+    if (!recovered) h.decodedFrame = frame;
+    return o;
+}
+
+void MarkerTracker::Impl::recover(const std::vector<int>& decodedIds,
+                                  std::vector<MarkerObservation>& observations,
+                                  const ICameraModel& camera) {
+    std::vector<int> missing;
+    for (const auto& [id, h] : history)
+        if (std::find(decodedIds.begin(), decodedIds.end(), id) == decodedIds.end() &&
+            frame - h.frame <= kMaxRecoveryGap &&
+            frame - h.decodedFrame <= static_cast<std::uint64_t>(config.recoveryFrames))
+            missing.push_back(id);
+
+    std::vector<bool> used(rejected.size(), false);
+    for (const int id : missing) {
+        const History& h = history.at(id);
+        const double gap = static_cast<double>(frame - h.frame);
+        Quad expected;
+        for (int k = 0; k < 4; ++k)
+            expected[k] = {h.corners[k].x + h.velocity.x * gap, h.corners[k].y + h.velocity.y * gap};
+        const double side = meanEdge(h.corners);
+        const Point2 target = centre(expected);
+        const double radius = 0.5 * side + 0.5 * std::hypot(h.velocity.x, h.velocity.y) * gap;
+        // Of the outlines near the expected place, take the one whose corners fit best. Blur
+        // widens a marker's outline by less than 30%; a larger one is usually the white margin
+        // around it, which would make the marker look much nearer than it is.
+        int best = -1;
+        Quad bestCorners{};
+        double bestError = 0.5 * side;
+        for (std::size_t j = 0; j < rejected.size(); ++j) {
+            if (used[j]) continue;
+            const Point2 c = centre(rejected[j]);
+            const double edge = meanEdge(rejected[j]);
+            if (distance(c, target) >= radius || edge < 0.7 * side || edge > 1.3 * side) continue;
+            const bool onAnother = std::any_of(observations.begin(), observations.end(),
+                                               [&](const MarkerObservation& o) { return inside(c, o.corners); });
+            if (onAnother) continue;
+            const auto [corners, error] = align(rejected[j], expected);
+            if (error >= bestError) continue;
+            bestError = error;
+            bestCorners = corners;
+            best = static_cast<int>(j);
+        }
+        if (best < 0) continue;
+        used[best] = true;
+        if (auto o = observe(id, bestCorners, true, true, camera)) observations.push_back(*o);
+    }
+}
 
 std::vector<MarkerObservation> MarkerTracker::process(const ImageView& image,
                                                       const ICameraModel& camera) {
@@ -151,48 +335,19 @@ std::vector<MarkerObservation> MarkerTracker::process(const ImageView& image,
                                                                        : std::next(it);
     }
 
-    std::vector<std::vector<cv::Point2f>> corners;
+    std::vector<std::vector<cv::Point2f>> corners, rejected;
     std::vector<int> ids;
-    impl_->detector.detectMarkers(gray, corners, ids);
+    impl_->detector.detectMarkers(gray, corners, ids, rejected);
+    impl_->rejected.clear();
+    for (const auto& quad : rejected) impl_->rejected.push_back(toQuad(quad));
 
     std::vector<MarkerObservation> observations;
     for (std::size_t i = 0; i < ids.size(); ++i) {
-        MarkerObservation o;
-        o.id = ids[i];
-        Corners normalized;
-        for (std::size_t k = 0; k < 4; ++k) {
-            o.corners[k] = {corners[i][k].x, corners[i][k].y};
-            const Point2 n = camera.pixelToNormalized(o.corners[k]);
-            normalized[k] = {n.x, n.y};
-        }
-
-        auto candidates = solve(normalized, config.markerSizeMeters, camera.focalLengthPx());
-        if (candidates.empty()) continue;
-
-        // Two markers sharing an ID cannot be told apart, so history is useless.
-        const bool unique = std::count(ids.begin(), ids.end(), o.id) == 1;
-        if (candidates.size() > 1) {
-            o.ambiguous = candidates[1].errorPx <= std::max(config.ambiguityFloorPx,
-                                                            config.ambiguityRatio * candidates[0].errorPx);
-            const auto previous = history.find(o.id);
-            if (o.ambiguous && unique && previous != history.end()) {
-                const Quaternion& last = previous->second.rotation;
-                if (angleBetween(candidates[1].pose.rotation, last) <
-                    angleBetween(candidates[0].pose.rotation, last))
-                    std::swap(candidates[0], candidates[1]);
-            }
-            o.alternatePose = candidates[1].pose;
-            o.alternateReprojectionErrorPx = candidates[1].errorPx;
-        }
-        o.pose = candidates[0].pose;
-        o.reprojectionErrorPx = candidates[0].errorPx;
-
-        if (unique)
-            history[o.id] = {o.pose.rotation, impl_->frame};
-        else
-            history.erase(o.id);
-        observations.push_back(o);
+        const bool unique = std::count(ids.begin(), ids.end(), ids[i]) == 1;
+        if (auto o = impl_->observe(ids[i], toQuad(corners[i]), unique, false, camera))
+            observations.push_back(*o);
     }
+    if (config.recoveryFrames > 0) impl_->recover(ids, observations, camera);
     return observations;
 }
 

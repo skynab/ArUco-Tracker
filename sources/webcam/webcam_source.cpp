@@ -16,6 +16,8 @@ struct WebcamSource::Impl {
     cv::VideoCapture capture;
     cv::Mat image;
     std::uint64_t next = 0;
+    double initialGain = 0;
+    bool manualExposure = false, gainChanged = false;
 };
 
 WebcamSource::WebcamSource(const WebcamConfig& config) : impl_(std::make_unique<Impl>()) {
@@ -39,9 +41,33 @@ WebcamSource::WebcamSource(const WebcamConfig& config) : impl_(std::make_unique<
                                  " (is it connected, and is camera access allowed?)");
     impl_->capture.set(cv::CAP_PROP_FRAME_WIDTH, config.width);
     impl_->capture.set(cv::CAP_PROP_FRAME_HEIGHT, config.height);
+    impl_->initialGain = impl_->capture.get(cv::CAP_PROP_GAIN);
 }
 
-WebcamSource::~WebcamSource() = default;
+// Some cameras keep manual settings after the program exits, so put them back.
+WebcamSource::~WebcamSource() {
+    if (impl_->manualExposure) impl_->capture.set(cv::CAP_PROP_AUTO_EXPOSURE, 1);
+    if (impl_->gainChanged) impl_->capture.set(cv::CAP_PROP_GAIN, impl_->initialGain);
+}
+
+bool WebcamSource::setExposure(std::optional<double> log2Seconds) {
+    if (!log2Seconds) {
+        if (!impl_->capture.set(cv::CAP_PROP_AUTO_EXPOSURE, 1)) return false;
+        impl_->manualExposure = false;
+        return true;
+    }
+    if (!impl_->capture.set(cv::CAP_PROP_EXPOSURE, *log2Seconds)) return false;
+    impl_->manualExposure = true;
+    return true;
+}
+
+bool WebcamSource::setGain(std::optional<double> gain) {
+    if (!impl_->capture.set(cv::CAP_PROP_GAIN, gain.value_or(impl_->initialGain))) return false;
+    impl_->gainChanged = gain.has_value();
+    return true;
+}
+
+double WebcamSource::initialGain() const { return impl_->initialGain; }
 
 GrabResult WebcamSource::grab(Frame& frame) {
     if (!impl_->capture.read(impl_->image) || impl_->image.empty()) return GrabResult::End;
