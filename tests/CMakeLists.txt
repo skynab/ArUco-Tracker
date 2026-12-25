@@ -14,9 +14,10 @@ arucotrack_target_defaults(tracker_test)
 # One CTest entry each, so `ctest -j` runs them side by side.
 foreach(name
     pinhole_poses distorted_poses optitrack_poses optitrack_formula camera_model_formula
-    multiple_markers image_formats history_prevents_flips duplicate_ids
+    multiple_markers image_formats face_on_markers history_prevents_flips duplicate_ids
     calibration_files invalid_input all_dictionaries recovers_blurred_markers
     webcam_read_retry flat_body_poses book_body_poses flat_body_ambiguity book_body_ambiguity
-    body_from_some_markers body_ignores_outliers body_through_blur body_config_and_files)
+    body_from_some_markers body_ignores_outliers body_through_blur body_config_and_files
+    smoothing_reduces_jitter smoothing_follows_motion pose_smoother)
   add_test(NAME ${name} COMMAND tracker_test ${name})
 endforeach()

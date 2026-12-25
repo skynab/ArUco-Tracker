@@ -1,6 +1,7 @@
 // Ray-traces markers at known poses, then checks that the tracker recovers them.
 
 #include "arucotrack/tracker.h"
+#include "arucotrack/smoothing.h"
 
 #include <cmath>
 #include <cstdio>
@@ -282,6 +283,36 @@ void imageFormats() {
         CHECK(distance(a[0].pose.position, c[0].pose.position) < 1e-9);
     }
     CHECK(run(cv::Mat(kHeight, kWidth, CV_8UC1, cv::Scalar(128))).empty());
+}
+
+// IPPE, the closed-form solver for squares, fails on some markers that face the camera squarely:
+// centred on the principal point's row or column, both its poses can come back wrong or not
+// finite. The tracker must still find them, at the right pose.
+void faceOnMarkers() {
+    const StandardCameraModel camera(intrinsics(false));
+    int found = 0, wrong = 0, total = 0;
+    const Vec3 places[] = {{-0.12, 0, 0.5}, {-0.07, 0, 0.5}, {-0.03, 0, 0.5}, {0.02, 0, 0.5},
+                           {0.05, 0, 0.5},  {0.09, 0, 0.5},  {0.13, 0, 0.5},  {0, -0.08, 0.5},
+                           {0, 0.04, 0.5},  {0, 0.1, 0.5}};
+    for (const Vec3& place : places) {
+        ++total;
+        const Pose truth = makePose(place, 0, 0, 0);
+        MarkerTracker tracker{TrackerConfig{}};
+        const auto o = tracker.process(view(render({{4, truth}}, camera)), camera);
+        if (o.size() != 1) {
+            std::printf("  at (%.2f, %.2f): not found\n", place.x, place.y);
+            continue;
+        }
+        ++found;
+        const double error = distance(o[0].pose.position, truth.position);
+        if (o[0].reprojectionErrorPx < 0.5 && error < 0.005) continue;
+        ++wrong;
+        std::printf("  at (%.2f, %.2f): %.1f mm off, reprojection %.1f px\n", place.x, place.y,
+                    error * 1000, o[0].reprojectionErrorPx);
+    }
+    std::printf("  %d/%d found, %d wrong\n", found, total, wrong);
+    CHECK(found == total);
+    CHECK(wrong == 0);
 }
 
 // A small, noisy marker eases from a steep tilt to nearly face-on, where the two
@@ -785,6 +816,114 @@ void bodyConfigAndFiles() {
     CHECK(throws<std::invalid_argument>([&] { MarkerTracker t(noOutliers); }));
 }
 
+// A pose with Gaussian noise: in metres on each axis, and in degrees about a random axis.
+Pose noisy(const Pose& truth, double positionSigma, double rotationSigmaDeg, cv::RNG& rng) {
+    const Vec3& p = truth.position;
+    Vec3 axis{rng.gaussian(1), rng.gaussian(1), rng.gaussian(1)};
+    const double n = std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+    axis = {axis.x / n, axis.y / n, axis.z / n};
+    return {{p.x + rng.gaussian(positionSigma), p.y + rng.gaussian(positionSigma),
+             p.z + rng.gaussian(positionSigma)},
+            multiply(axisAngle(axis, rng.gaussian(rotationSigmaDeg)), truth.rotation)};
+}
+
+bool samePose(const Pose& a, const Pose& b) {
+    return distance(a.position, b.position) < 1e-12 && angleBetween(a.rotation, b.rotation) < 1e-9;
+}
+
+// A pose that is still, with the noise of a marker about a metre away, loses most of its jitter.
+void smoothingReducesJitter() {
+    const Pose truth = makePose({0.05, -0.02, 0.8}, 20, 10, 30);
+    PoseFilter filter;
+    cv::RNG rng(7);
+    double raw[2] = {0, 0}, smooth[2] = {0, 0};  // squared errors: mm, then degrees
+    for (int f = 0; f < 150; ++f) {
+        const Pose measured = noisy(truth, 0.001, 0.5, rng);
+        const Pose smoothed = filter.update(measured, f / 30.0);
+        if (f < 30) continue;  // a second to settle
+        raw[0] += std::pow(1000 * distance(measured.position, truth.position), 2);
+        smooth[0] += std::pow(1000 * distance(smoothed.position, truth.position), 2);
+        raw[1] += std::pow(degrees(angleBetween(measured.rotation, truth.rotation)), 2);
+        smooth[1] += std::pow(degrees(angleBetween(smoothed.rotation, truth.rotation)), 2);
+    }
+    const auto rms = [](double sum) { return std::sqrt(sum / 120); };
+    std::printf("  still: position jitter %.2f mm raw, %.2f smoothed; rotation %.2f deg raw, "
+                "%.2f smoothed\n",
+                rms(raw[0]), rms(smooth[0]), rms(raw[1]), rms(smooth[1]));
+    CHECK(smooth[0] * 4 < raw[0]);  // RMS halved at least
+    CHECK(smooth[1] * 4 < raw[1]);
+}
+
+// A pose moving at 0.5 m/s and 90 deg/s lags only a little, and settles once it stops.
+void smoothingFollowsMotion() {
+    PoseFilter filter;
+    cv::RNG rng(11);
+    const Quaternion start = makePose({}, 0, 0, 0).rotation;
+    double lagM = 0, lagDeg = 0, settledM = 0, settledDeg = 0;
+    for (int f = 0; f < 120; ++f) {
+        const double t = f / 30.0, moved = std::min(t, 2.0);  // stops after 2 s
+        const Pose truth{{-0.5 + 0.5 * moved, 0, 1}, multiply(axisAngle({0, 0, 1}, 90 * moved), start)};
+        const Pose smoothed = filter.update(noisy(truth, 0.0005, 0.2, rng), t);
+        const double m = distance(smoothed.position, truth.position);
+        const double deg = degrees(angleBetween(smoothed.rotation, truth.rotation));
+        if (t > 0.5 && t <= 2) {
+            lagM = std::max(lagM, m);
+            lagDeg = std::max(lagDeg, deg);
+        }
+        if (t > 3) {
+            settledM = std::max(settledM, m);
+            settledDeg = std::max(settledDeg, deg);
+        }
+    }
+    std::printf("  moving: lags up to %.1f mm and %.2f deg; a second after stopping, %.2f mm and "
+                "%.2f deg\n",
+                lagM * 1000, lagDeg, settledM * 1000, settledDeg);
+    CHECK(lagM < 0.008);
+    CHECK(lagDeg < 2);
+    CHECK(settledM < 0.001);
+    CHECK(settledDeg < 0.3);
+}
+
+// A gap or a reset starts afresh, a repeated time changes nothing, and the sign of a quaternion
+// does not matter. Each marker ID and each body has a filter of its own.
+void poseSmoother() {
+    const Pose a = makePose({0, 0, 1}, 10, 0, 0), b = makePose({0.1, 0, 1}, -10, 20, 0);
+    PoseFilter filter;
+    CHECK(samePose(filter.update(a, 0), a));
+    const Pose moved = filter.update(b, 1.0 / 30);
+    CHECK(!samePose(moved, a) && !samePose(moved, b));
+    CHECK(samePose(filter.update(a, 1.0 / 30), moved));  // the same time again
+    CHECK(!samePose(filter.update(a, 0.5), moved));
+    CHECK(samePose(filter.update(b, 1.1), b));  // more than maxGapSeconds later
+    filter.reset();
+    CHECK(samePose(filter.update(a, 1.2), a));
+    const Pose flipped{a.position, {-a.rotation.w, -a.rotation.x, -a.rotation.y, -a.rotation.z}};
+    for (int f = 1; f <= 10; ++f)
+        CHECK(angleBetween(filter.update(f % 2 ? flipped : a, 1.2 + f / 30.0).rotation, a.rotation) < 1e-9);
+
+    SmoothingSettings bad;
+    bad.minCutoffHz = 0;
+    CHECK(throws<std::invalid_argument>([&] { PoseFilter f(bad); }));
+    bad = {};
+    bad.positionBeta = -1;
+    CHECK(throws<std::invalid_argument>([&] { PoseSmoother s(bad); }));
+
+    PoseSmoother smoother;
+    std::vector<MarkerObservation> markers(2);
+    markers[0].id = 1;
+    markers[0].pose = a;
+    markers[1].id = 2;
+    markers[1].pose = b;
+    std::vector<BodyObservation> bodies(1);
+    bodies[0].id = 1;
+    bodies[0].pose = b;
+    for (int f = 0; f < 3; ++f) {
+        smoother.apply(markers, f / 30.0);
+        smoother.apply(bodies, f / 30.0);
+    }
+    CHECK(samePose(markers[0].pose, a) && samePose(markers[1].pose, b) && samePose(bodies[0].pose, b));
+}
+
 // The webcam waits out failed reads for its retry time, counted from the first failure since
 // the last good read, so a long pause between reads does not count. A limit of 0 ends at once.
 void webcamReadRetry() {
@@ -816,6 +955,7 @@ int main(int argc, char** argv) {
         {"camera_model_formula", cameraModelMatchesFormula},
         {"multiple_markers", multipleMarkersAndCorners},
         {"image_formats", imageFormats},
+        {"face_on_markers", faceOnMarkers},
         {"history_prevents_flips", historyPreventsFlips},
         {"duplicate_ids", duplicateIds},
         {"calibration_files", calibrationFiles},
@@ -831,6 +971,9 @@ int main(int argc, char** argv) {
         {"body_ignores_outliers", bodyIgnoresOutliers},
         {"body_through_blur", bodyThroughBlur},
         {"body_config_and_files", bodyConfigAndFiles},
+        {"smoothing_reduces_jitter", smoothingReducesJitter},
+        {"smoothing_follows_motion", smoothingFollowsMotion},
+        {"pose_smoother", poseSmoother},
     };
     int ran = 0;
     for (const auto& [name, test] : tests) {

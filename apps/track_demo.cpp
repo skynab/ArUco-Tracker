@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "app_common.h"
+#include "arucotrack/smoothing.h"
 #include "arucotrack/tracker.h"
 
 using namespace arucotrack;
@@ -105,7 +106,7 @@ struct Controls {
     int recoveryFrames = 10, recoveryWhenOn = 10;
     std::optional<double> exposure;  ///< Power of two in seconds; nullopt is automatic.
     std::optional<double> gain;      ///< nullopt is the camera's own.
-    bool showRejected = false, showHelp = true, paused = false;
+    bool smooth = false, showRejected = false, showHelp = true, paused = false;
 };
 
 // Keys and what they do, then notes.
@@ -115,6 +116,7 @@ const std::pair<const char*, const char*> kHelp[] = {
     {"w", "largest threshold window, 23 or 53 px"},
     {"k", "recovery of blurred markers on / off"},
     {"c", "show outlines that did not decode"},
+    {"f", "smooth poses over time on / off"},
     {"e", "exposure automatic / manual"},
     {"[ / ]", "shorter / longer exposure"},
     {"- / =", "less / more gain"},
@@ -224,6 +226,7 @@ int main(int argc, char** argv) try {
             "{exposure         | auto     | webcam exposure: auto, or a power of two in seconds such as -7 for 1/128 s }"
             "{gain             |          | webcam gain in the camera's own units }"
             "{frames           | 0        | stop after this many frames; 0 runs until stopped }"
+            "{smooth           |          | smooth poses over time (One Euro filter); f toggles it }"
             "{headless         |          | print CSV instead of opening a window }"
             "{save             |          | write annotated frames to this existing folder }");
     args.about("Track ArUco markers. In the window, h lists the keys; Esc or q quits.");
@@ -252,6 +255,7 @@ int main(int argc, char** argv) try {
     controls.refinement = parseRefinement(refineName);
     controls.exposure = parseExposure(exposureArg);
     if (controls.recoveryFrames > 0) controls.recoveryWhenOn = controls.recoveryFrames;
+    controls.smooth = args.has("smooth");
 
     TrackerConfig config;
     config.markerSizeMeters = args.get<double>("size-mm") / 1000;
@@ -303,8 +307,11 @@ int main(int argc, char** argv) try {
     std::optional<Clock::time_point> lastFrameTime;
     std::uint64_t shownFrames = 0;
     std::map<int, std::pair<cv::Point2d, std::uint64_t>> lastCentres;  // for speeds
-    std::vector<MarkerObservation> observations;
+    std::vector<MarkerObservation> observations, detected;  // as shown, and as detected
+    std::vector<BodyObservation> bodies, detectedBodies;
+    PoseSmoother smoother;
     bool redetect = false;  // a setting changed while the frame is frozen
+    bool refilter = false;  // smoothing was switched on or off
     std::string message;
     Clock::time_point messageUntil;
     const auto say = [&](const std::string& text) {
@@ -346,10 +353,21 @@ int main(int argc, char** argv) try {
         // history that recovery relies on.
         if (fresh || redetect) {
             const auto start = Clock::now();
-            observations = tracker.process(image, *camera);
+            detected = tracker.process(image, *camera);
+            detectedBodies = tracker.bodyObservations();
             const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             detectionMs = detectionMs == 0 ? ms : 0.9 * detectionMs + 0.1 * ms;
             redetect = false;
+            refilter = true;
+        }
+        if (refilter) {
+            observations = detected;
+            bodies = detectedBodies;
+            if (controls.smooth) {
+                smoother.apply(observations, frame.timestampSeconds);
+                smoother.apply(bodies, frame.timestampSeconds);
+            }
+            refilter = false;
         }
         if (fresh) {
             const auto now = Clock::now();
@@ -372,7 +390,7 @@ int main(int argc, char** argv) try {
             };
             for (const auto& o : observations)
                 row(o.id, o.pose, o.reprojectionErrorPx, o.ambiguous, o.recovered, "marker");
-            for (const auto& b : tracker.bodyObservations())
+            for (const auto& b : bodies)
                 row(b.id, b.pose, b.reprojectionErrorPx, b.ambiguous, b.recovered, "body");
             std::fflush(stdout);
         }
@@ -396,7 +414,7 @@ int main(int argc, char** argv) try {
             drawMarker(annotated, o, *camera, config.markerSizeMeters, speed);
             recovered += o.recovered;
         }
-        for (const auto& b : tracker.bodyObservations())
+        for (const auto& b : bodies)
             drawBody(annotated, b, *camera, 1.5 * config.markerSizeMeters);
         const std::string& markerType = controls.dictionaries[controls.dictionary];
 
@@ -439,9 +457,10 @@ int main(int argc, char** argv) try {
             {"camera", cv::format("%.1f fps, brightness %.0f of 255", fps, brightness), ""},
             {"detection", cv::format("%.1f ms per frame", detectionMs), ""},
             {"found", cv::format("%zu, %d recovered", observations.size(), recovered), ""},
+            {"smoothing", controls.smooth ? "on: poses filtered over time" : "off", "f"},
             {"bodies", config.bodies.empty()
                            ? std::string("none; see --bodies")
-                           : cv::format("%zu of %zu found", tracker.bodyObservations().size(),
+                           : cv::format("%zu of %zu found", bodies.size(),
                                         config.bodies.size()), ""},
             {"undecoded", cv::format("%zu outlines%s", tracker.rejectedCandidates().size(),
                                      controls.showRejected ? ", shown" : ""), "c"},
@@ -504,6 +523,11 @@ int main(int argc, char** argv) try {
                 rebuild = true;
                 break;
             case 'c': controls.showRejected = !controls.showRejected; break;
+            case 'f':
+                controls.smooth = !controls.smooth;
+                smoother.reset();
+                refilter = true;  // shows the change at once, also on a paused frame
+                break;
             case 'h': controls.showHelp = !controls.showHelp; break;
             case ' ':
                 if (ended) break;

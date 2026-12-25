@@ -14,6 +14,7 @@
 #include <unordered_set>
 
 #include "dictionary.h"
+#include "rotation.h"
 
 namespace arucotrack {
 namespace {
@@ -25,13 +26,6 @@ struct Candidate {
     double errorPx = 0;
 };
 
-Quaternion product(const Quaternion& a, const Quaternion& b) {
-    return {a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-            a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-            a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w};
-}
-
 // Wraps the caller's pixels without copying them.
 cv::Mat wrap(const ImageView& image) {
     const int channels = image.format == PixelFormat::Bgr8 ? 3 : 1;
@@ -42,18 +36,11 @@ cv::Mat wrap(const ImageView& image) {
                    const_cast<std::uint8_t*>(image.data), image.strideBytes);
 }
 
-Quaternion toQuaternion(const cv::Vec3d& rvec) {
-    const double angle = cv::norm(rvec);
-    if (angle < 1e-12) return {};
-    const double s = std::sin(angle / 2) / angle;
-    return {std::cos(angle / 2), rvec[0] * s, rvec[1] * s, rvec[2] * s};
-}
+Quaternion toQuaternion(const cv::Vec3d& rvec) { return fromRotationVector({rvec[0], rvec[1], rvec[2]}); }
 
-cv::Vec3d toRotationVector(Quaternion q) {
-    if (q.w < 0) q = {-q.w, -q.x, -q.y, -q.z};  // the same rotation, by at most half a turn
-    const double s = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
-    const double scale = s < 1e-12 ? 2 : 2 * std::atan2(s, q.w) / s;
-    return {q.x * scale, q.y * scale, q.z * scale};
+cv::Vec3d toRotationVector(const Quaternion& q) {
+    const Vec3 v = rotationVector(q);
+    return {v.x, v.y, v.z};
 }
 
 // Corner order matches both ArucoDetector's output and SOLVEPNP_IPPE_SQUARE.
@@ -84,6 +71,18 @@ std::optional<Candidate> evaluate(const cv::Mat& rvec, const cv::Mat& tvec,
 
 bool byError(const Candidate& a, const Candidate& b) { return a.errorPx < b.errorPx; }
 
+// Whether two solutions are the same, as when different starting points end in one minimum.
+bool samePose(const Pose& a, const Pose& b) {
+    const Vec3 &p = a.position, &q = b.position;
+    return angleBetween(a.rotation, b.rotation) < 1e-3 &&
+           std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) < 1e-4;
+}
+
+// IPPE fails on some squares that face the camera squarely, such as one centred on the
+// principal point's row: both its poses come back wrong or not finite. Then SQPNP, which is
+// slower, joins in. Detected corners fit their pose far better than this.
+constexpr double kFallbackPx = 1.0;
+
 // Solves in normalised coordinates with an identity camera matrix, so any lens
 // model works. Returns up to two candidates, best first.
 std::vector<Candidate> solve(const Corners& normalized, double markerSize, double focalPx) {
@@ -92,18 +91,28 @@ std::vector<Candidate> solve(const Corners& normalized, double markerSize, doubl
     const std::vector<cv::Point2d> imagePoints(normalized.begin(), normalized.end());
     const cv::Matx33d identity = cv::Matx33d::eye();
 
-    std::vector<cv::Mat> rvecs, tvecs;
-    cv::solvePnPGeneric(objectPoints, imagePoints, identity, cv::noArray(), rvecs, tvecs, false,
-                        cv::SOLVEPNP_IPPE_SQUARE);
-
     std::vector<Candidate> candidates;
-    for (std::size_t i = 0; i < rvecs.size(); ++i) {
-        // IPPE is closed-form; refine to the actual reprojection minimum.
-        cv::solvePnPRefineLM(objectPoints, imagePoints, identity, cv::noArray(), rvecs[i], tvecs[i]);
-        if (auto c = evaluate(rvecs[i], tvecs[i], objectPoints, imagePoints, focalPx))
+    // A fallback solution that one of IPPE's already is would make the marker look ambiguous.
+    const auto add = [&](cv::SolvePnPMethod method, bool skipKnown) {
+        std::vector<cv::Mat> rvecs, tvecs;
+        cv::solvePnPGeneric(objectPoints, imagePoints, identity, cv::noArray(), rvecs, tvecs, false,
+                            method);
+        for (std::size_t i = 0; i < rvecs.size(); ++i) {
+            // Refine to the actual reprojection minimum.
+            cv::solvePnPRefineLM(objectPoints, imagePoints, identity, cv::noArray(), rvecs[i],
+                                 tvecs[i]);
+            const auto c = evaluate(rvecs[i], tvecs[i], objectPoints, imagePoints, focalPx);
+            if (!c) continue;
+            if (skipKnown && std::any_of(candidates.begin(), candidates.end(), [&](const Candidate& d) {
+                    return samePose(c->pose, d.pose);
+                }))
+                continue;
             candidates.push_back(*c);
-    }
-    std::sort(candidates.begin(), candidates.end(), byError);
+        }
+        std::sort(candidates.begin(), candidates.end(), byError);
+    };
+    add(cv::SOLVEPNP_IPPE_SQUARE, false);
+    if (candidates.empty() || candidates[0].errorPx > kFallbackPx) add(cv::SOLVEPNP_SQPNP, true);
     return candidates;
 }
 
@@ -160,8 +169,7 @@ Pose compose(const Pose& outer, const Pose& inner) {
 }
 
 Pose inverse(const Pose& pose) {
-    const Quaternion& q = pose.rotation;
-    const Quaternion back{q.w, -q.x, -q.y, -q.z};
+    const Quaternion back = conjugate(pose.rotation);
     const Vec3 t = rotate(back, pose.position);
     return {{-t.x, -t.y, -t.z}, back};
 }
@@ -582,15 +590,11 @@ void MarkerTracker::Impl::solveBodies(std::vector<MarkerObservation>& observatio
         std::sort(candidates.begin(), candidates.end(), byError);
         Candidate best = candidates[0];
         std::optional<Candidate> other;
-        for (const Candidate& c : candidates) {
-            const Vec3 &p = c.pose.position, &q = best.pose.position;
-            const bool same = angleBetween(c.pose.rotation, best.pose.rotation) < 1e-3 &&
-                              std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) < 1e-4;
-            if (!same) {
+        for (const Candidate& c : candidates)
+            if (!samePose(c.pose, best.pose)) {
                 other = c;
                 break;
             }
-        }
 
         BodyObservation b;
         b.id = body.id;

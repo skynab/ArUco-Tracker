@@ -68,6 +68,7 @@ the full list. The settings change while it runs, and each also has a command-li
 | `k` | Recovery of blurred markers, on or off | `--recovery-frames` |
 | `e`, `[`, `]` | Webcam exposure: automatic or manual, shorter or longer | `--exposure` |
 | `-`, `=` | Webcam gain | `--gain` |
+| `f` | Smoothing of poses over time, on or off (see "Smoothing") | `--smooth` |
 
 `c` outlines in magenta the shapes the detector found but could not decode, space pauses, `s`
 saves a snapshot, and Esc or `q` quits. The panel also shows the camera's frame rate and
@@ -201,6 +202,28 @@ for (const auto& body : tracker.bodyObservations())
 `TrackerConfig` also sets the corner refinement, the largest threshold window and the number of
 recovery frames, as described under "Moving markers". `rejectedCandidates()` returns the outlines
 of the last frame that did not decode.
+
+### Smoothing
+
+The tracker reports each frame's poses as measured, so they jitter by the detection noise.
+`PoseSmoother`, in `arucotrack/smoothing.h`, filters them over time, with a filter for each marker
+ID and each body:
+
+```cpp
+arucotrack::PoseSmoother smoother;  // SmoothingSettings{} by default
+// for each frame:
+auto markers = tracker.process(imageView, camera);
+auto bodies = tracker.bodyObservations();
+smoother.apply(markers, frame.timestampSeconds);
+smoother.apply(bodies, frame.timestampSeconds);
+```
+
+It is a One Euro filter, whose cutoff frequency rises with speed: still poses lose their jitter,
+and moving ones lag little. In synthetic tests the defaults cut the jitter of a still pose by
+more than half (1.7 mm to 0.7 mm, and 0.54 to 0.23 degrees), and a pose moving at 0.5 m/s and 90
+degrees per second lagged by 5 mm and 0.9 degrees. `SmoothingSettings` trades one against the
+other; a pose not seen for half a second starts afresh. `PoseFilter` smooths a single stream of
+poses. In `track_demo`, `f` or `--smooth` smooths the poses drawn and printed.
 
 ### From another CMake project
 

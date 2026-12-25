@@ -28,6 +28,7 @@ add_library(arucotrack STATIC
   src/body_file.cpp
   src/camera_model.cpp
   src/dictionary.cpp
+  src/smoothing.cpp
   src/tracker.cpp)
 add_library(arucotrack::arucotrack ALIAS arucotrack)
 target_include_directories(arucotrack

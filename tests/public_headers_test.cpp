@@ -1,5 +1,6 @@
 #include "arucotrack/camera_model.h"
 #include "arucotrack/frame_source.h"
+#include "arucotrack/smoothing.h"
 #include "arucotrack/tracker.h"
 #include "arucotrack/types.h"
 
