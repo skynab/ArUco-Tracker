@@ -181,6 +181,8 @@ void drawBody(cv::Mat& image, const BodyObservation& b, const StandardCameraMode
     const Vec3 r = eulerDegrees(b.pose.rotation);
     std::string title = cv::format("body %d, %zu marker%s", b.id, b.markerIds.size(),
                                    b.markerIds.size() == 1 ? "" : "s");
+    if (!b.outlierMarkerIds.empty())
+        title += cv::format(", %zu left out", b.outlierMarkerIds.size());
     if (b.recovered) title += " (recovered)";
     if (b.ambiguous) title += " (ambiguous)";
     const std::string lines[] = {

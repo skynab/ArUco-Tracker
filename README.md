@@ -137,6 +137,13 @@ In synthetic tests, a body gains over its markers in three ways:
   take their orientation from it.
 - **Partial views:** any of its markers gives the body's pose. Markers out of view are left
   out, and so is an ID seen twice.
+- **Stray markers:** the pose comes from the markers that most of them agree on. A marker whose
+  corners are off by more than a quarter of its side from where the others put them, such as
+  one that came loose or another object's marker with the same ID, is left out and listed in
+  `outlierMarkerIds` (`TrackerConfig::bodyOutlierFraction` sets the share). A marker of a 3x2
+  grid placed 30 cm away moved the grid's pose by 299 mm when counted, and by 0.4 mm when left
+  out. When no two markers in view agree, the body is found only if it was seen recently, from
+  the marker nearest where it was.
 
 When blur stops all the markers of a body from decoding, the body is followed through its
 recovered markers and has `recovered` set; recovered markers count only then.

@@ -4,10 +4,12 @@
 #include <cmath>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
+#include <limits>
 #include <opencv2/objdetect/aruco_detector.hpp>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -235,6 +237,9 @@ int toOpenCv(CornerRefinement refinement) {
 // A recovered marker may have been missed for at most this many frames in a row.
 constexpr std::uint64_t kMaxRecoveryGap = 3;
 
+// A body's marker always fits within this RMS error, however small it looks.
+constexpr double kOutlierFloorPx = 2;
+
 }  // namespace
 
 struct MarkerTracker::Impl {
@@ -248,6 +253,7 @@ struct MarkerTracker::Impl {
 
     struct BodyHistory {
         Quaternion rotation;
+        Vec3 position;
         std::uint64_t frame = 0;  ///< Last frame seen.
     };
 
@@ -275,6 +281,8 @@ MarkerTracker::MarkerTracker(const TrackerConfig& config) : impl_(std::make_uniq
         throw std::invalid_argument("the largest threshold window must be at least 3 pixels");
     if (config.recoveryFrames < 0)
         throw std::invalid_argument("recovery frames cannot be negative");
+    if (!(config.bodyOutlierFraction > 0))
+        throw std::invalid_argument("the body outlier fraction must be positive");
     cv::aruco::DetectorParameters parameters;
     parameters.cornerRefinementMethod = toOpenCv(config.cornerRefinement);
     parameters.adaptiveThreshWinSizeMax = config.thresholdWindowMax;
@@ -359,16 +367,22 @@ std::optional<MarkerObservation> MarkerTracker::Impl::observe(int id, const Quad
 void MarkerTracker::Impl::recover(const std::vector<int>& decodedIds,
                                   std::vector<MarkerObservation>& observations,
                                   const ICameraModel& camera) {
-    std::vector<int> missing;
-    for (const auto& [id, h] : history)
-        if (std::find(decodedIds.begin(), decodedIds.end(), id) == decodedIds.end() &&
-            frame - h.frame <= kMaxRecoveryGap &&
-            frame - h.decodedFrame <= static_cast<std::uint64_t>(config.recoveryFrames))
-            missing.push_back(id);
-
-    std::vector<bool> used(rejected.size(), false);
-    for (const int id : missing) {
-        const History& h = history.at(id);
+    struct Match {
+        double error;  // mean corner distance from where the marker was heading
+        int id;
+        std::size_t outline;
+        Quad corners;
+    };
+    std::vector<Match> matches;
+    const auto onDecoded = [&](const Point2& p) {
+        return std::any_of(observations.begin(), observations.end(),
+                           [&](const MarkerObservation& o) { return inside(p, o.corners); });
+    };
+    for (const auto& [id, h] : history) {
+        if (std::find(decodedIds.begin(), decodedIds.end(), id) != decodedIds.end() ||
+            frame - h.frame > kMaxRecoveryGap ||
+            frame - h.decodedFrame > static_cast<std::uint64_t>(config.recoveryFrames))
+            continue;
         const double gap = static_cast<double>(frame - h.frame);
         Quad expected;
         for (int k = 0; k < 4; ++k)
@@ -376,29 +390,38 @@ void MarkerTracker::Impl::recover(const std::vector<int>& decodedIds,
         const double side = meanEdge(h.corners);
         const Point2 target = centre(expected);
         const double radius = 0.5 * side + 0.5 * std::hypot(h.velocity.x, h.velocity.y) * gap;
-        // Of the outlines near the expected place, take the one whose corners fit best. Blur
-        // widens a marker's outline by less than 30%; a larger one is usually the white margin
-        // around it, which would make the marker look much nearer than it is.
-        int best = -1;
-        Quad bestCorners{};
-        double bestError = 0.5 * side;
+        // Outlines near the expected place whose corners fit. Blur widens a marker's outline by
+        // less than 30%; a larger one is usually the white margin around it, which would make
+        // the marker look much nearer than it is.
         for (std::size_t j = 0; j < rejected.size(); ++j) {
-            if (used[j]) continue;
             const Point2 c = centre(rejected[j]);
             const double edge = meanEdge(rejected[j]);
             if (distance(c, target) >= radius || edge < 0.7 * side || edge > 1.3 * side) continue;
-            const bool onAnother = std::any_of(observations.begin(), observations.end(),
-                                               [&](const MarkerObservation& o) { return inside(c, o.corners); });
-            if (onAnother) continue;
+            if (onDecoded(c)) continue;
             const auto [corners, error] = align(rejected[j], expected);
-            if (error >= bestError) continue;
-            bestError = error;
-            bestCorners = corners;
-            best = static_cast<int>(j);
+            if (error < 0.5 * side) matches.push_back({error, id, j, corners});
         }
-        if (best < 0) continue;
-        used[best] = true;
-        if (auto o = observe(id, bestCorners, true, true, camera)) observations.push_back(*o);
+    }
+
+    // Best fits first, each marker and outline at most once, so that the result does not depend
+    // on the order of the history.
+    std::sort(matches.begin(), matches.end(), [](const Match& a, const Match& b) {
+        return std::tie(a.error, a.id, a.outline) < std::tie(b.error, b.id, b.outline);
+    });
+    const std::size_t decodedCount = observations.size();
+    std::vector<bool> used(rejected.size(), false);
+    std::unordered_set<int> placed;
+    for (const Match& m : matches) {
+        if (used[m.outline] || placed.count(m.id)) continue;
+        const Point2 c = centre(rejected[m.outline]);
+        const bool onRecovered =
+            std::any_of(observations.begin() + static_cast<std::ptrdiff_t>(decodedCount),
+                        observations.end(),
+                        [&](const MarkerObservation& o) { return inside(c, o.corners); });
+        if (onRecovered) continue;
+        used[m.outline] = true;
+        placed.insert(m.id);
+        if (auto o = observe(m.id, m.corners, true, true, camera)) observations.push_back(*o);
     }
 }
 
@@ -418,15 +441,27 @@ void MarkerTracker::Impl::solveBodies(std::vector<MarkerObservation>& observatio
     for (const RigidBody& body : config.bodies) {
         struct Member {
             MarkerObservation* observation;
-            const Pose* place;  // marker-to-body
+            const Pose* place;                      // marker-to-body
+            std::array<cv::Point3d, 4> object;      // its corners in the body's frame
+            std::array<cv::Point2d, 4> normalized;  // where they were seen
+            double limitPx;                         // the largest error that still fits
         };
         std::vector<Member> members;
         bool decoded = false;
         for (const RigidBody::Marker& m : body.markers) {
             const auto it = index.find(m.id);
             if (it == index.end() || it->second < 0) continue;
-            members.push_back({&observations[it->second], &m.pose});
-            decoded |= !observations[it->second].recovered;
+            MarkerObservation& o = observations[it->second];
+            Member member{&o, &m.pose, {}, {},
+                          std::max(kOutlierFloorPx, config.bodyOutlierFraction * meanEdge(o.corners))};
+            for (int k = 0; k < 4; ++k) {
+                const Vec3 p = transform(m.pose, {corners[k].x, corners[k].y, corners[k].z});
+                member.object[k] = {p.x, p.y, p.z};
+                const Point2 n = camera.pixelToNormalized(o.corners[k]);
+                member.normalized[k] = {n.x, n.y};
+            }
+            members.push_back(member);
+            decoded |= !o.recovered;
         }
         // Recovered corners are less precise, so they count only when nothing better is there.
         if (decoded)
@@ -435,18 +470,104 @@ void MarkerTracker::Impl::solveBodies(std::vector<MarkerObservation>& observatio
                           members.end());
         if (members.empty()) continue;
 
-        std::vector<cv::Point3d> object;
-        std::vector<cv::Point2d> normalized;
-        for (const Member& m : members)
+        // RMS distance in pixels between where a body pose puts a marker's corners and where
+        // they were seen.
+        const auto errorPx = [&](const Pose& pose, const Member& m) {
+            double sum = 0;
             for (int k = 0; k < 4; ++k) {
-                const Vec3 p = transform(*m.place, {corners[k].x, corners[k].y, corners[k].z});
-                object.emplace_back(p.x, p.y, p.z);
-                const Point2 n = camera.pixelToNormalized(m.observation->corners[k]);
-                normalized.emplace_back(n.x, n.y);
+                const Vec3 p = transform(pose, {m.object[k].x, m.object[k].y, m.object[k].z});
+                if (p.z <= 0) return std::numeric_limits<double>::infinity();
+                const double dx = p.x / p.z - m.normalized[k].x, dy = p.y / p.z - m.normalized[k].y;
+                sum += dx * dx + dy * dy;
             }
+            return std::sqrt(sum / 4) * focalPx;
+        };
+        const auto fitting = [&](const Pose& pose) {
+            std::vector<bool> fit(members.size());
+            for (std::size_t i = 0; i < members.size(); ++i)
+                fit[i] = errorPx(pose, members[i]) <= members[i].limitPx;
+            return fit;
+        };
+        const auto count = [](const std::vector<bool>& fit) {
+            return std::count(fit.begin(), fit.end(), true);
+        };
+        const auto points = [&](const std::vector<bool>& fit) {
+            std::pair<std::vector<cv::Point3d>, std::vector<cv::Point2d>> p;
+            for (std::size_t i = 0; i < members.size(); ++i)
+                if (fit[i]) {
+                    p.first.insert(p.first.end(), members[i].object.begin(), members[i].object.end());
+                    p.second.insert(p.second.end(), members[i].normalized.begin(),
+                                    members[i].normalized.end());
+                }
+            return p;
+        };
 
-        // Each pose of each marker is a starting point. Refined over all the corners, they end
-        // in the best fit, and for a body that is still ambiguous, also in the other one.
+        // Each pose of each marker is a starting point for the body.
+        std::vector<Pose> starts;
+        for (const Member& m : members) {
+            const Pose toBody = inverse(*m.place);
+            starts.push_back(compose(m.observation->pose, toBody));
+            if (m.observation->alternatePose)
+                starts.push_back(compose(*m.observation->alternatePose, toBody));
+        }
+
+        // The markers that fit the start that most of them fit are the body's. One that came
+        // loose, or another object's marker with the same ID, is left out.
+        std::vector<bool> fit;
+        Pose start;
+        std::ptrdiff_t fitCount = 0;
+        double fitError = std::numeric_limits<double>::infinity();
+        for (const Pose& s : starts) {
+            const auto f = fitting(s);
+            double sum = 0;
+            for (std::size_t i = 0; i < members.size(); ++i)
+                if (f[i]) sum += errorPx(s, members[i]);
+            if (count(f) > fitCount || (count(f) == fitCount && sum < fitError)) {
+                fit = f;
+                start = s;
+                fitCount = count(f);
+                fitError = sum;
+            }
+        }
+        if (fitCount == 0) continue;
+        const auto previous = bodyHistory.find(body.id);
+        if (fitCount == 1 && members.size() > 1) {
+            // No two markers agree, so only where the body was last can tell which is on it.
+            if (previous == bodyHistory.end()) continue;
+            const Vec3& last = previous->second.position;
+            const auto away = [&](const Pose& s) {
+                const Vec3& p = s.position;
+                return std::hypot(p.x - last.x, p.y - last.y, p.z - last.z);
+            };
+            start = *std::min_element(starts.begin(), starts.end(), [&](const Pose& a, const Pose& b) {
+                return away(a) < away(b);
+            });
+            fit = fitting(start);
+            if (count(fit) == 0) continue;
+        }
+        // A start from one small marker can put the far side of a large body well off, so
+        // markers that fit the refined pose join in, until no more do.
+        for (int round = 0; round < 3; ++round) {
+            const auto [object, normalized] = points(fit);
+            const auto refined = refine(start, object, normalized, focalPx);
+            if (!refined) break;
+            const auto again = fitting(refined->pose);
+            if (count(again) < count(fit)) break;
+            start = refined->pose;
+            if (again == fit) break;
+            fit = again;
+        }
+        std::vector<int> outliers;
+        for (std::size_t i = 0; i < members.size(); ++i)
+            if (!fit[i]) outliers.push_back(members[i].observation->id);
+        std::vector<Member> fitted;
+        for (std::size_t i = 0; i < members.size(); ++i)
+            if (fit[i]) fitted.push_back(members[i]);
+        members = std::move(fitted);
+        const auto [object, normalized] = points(std::vector<bool>(members.size(), true));
+
+        // Refined over the corners of the markers that fit, the starts end in the best fit, and
+        // for a body that is still ambiguous, also in the other one.
         std::vector<Candidate> candidates;
         for (const Member& m : members) {
             const Pose toBody = inverse(*m.place);
@@ -476,10 +597,11 @@ void MarkerTracker::Impl::solveBodies(std::vector<MarkerObservation>& observatio
         b.recovered = !decoded;
         for (const Member& m : members) b.markerIds.push_back(m.observation->id);
         std::sort(b.markerIds.begin(), b.markerIds.end());
+        b.outlierMarkerIds = outliers;
+        std::sort(b.outlierMarkerIds.begin(), b.outlierMarkerIds.end());
         if (other) {
             b.ambiguous = other->errorPx <= std::max(config.ambiguityFloorPx,
                                                      config.ambiguityRatio * best.errorPx);
-            const auto previous = bodyHistory.find(body.id);
             if (b.ambiguous && previous != bodyHistory.end()) {
                 const Quaternion& last = previous->second.rotation;
                 if (angleBetween(other->pose.rotation, last) < angleBetween(best.pose.rotation, last))
@@ -490,7 +612,7 @@ void MarkerTracker::Impl::solveBodies(std::vector<MarkerObservation>& observatio
         }
         b.pose = best.pose;
         b.reprojectionErrorPx = best.errorPx;
-        bodyHistory[body.id] = {b.pose.rotation, frame};
+        bodyHistory[body.id] = {b.pose.rotation, b.pose.position, frame};
 
         // A body found unambiguously from several markers settles which way each faces.
         if (!b.ambiguous && members.size() > 1)

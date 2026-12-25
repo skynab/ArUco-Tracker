@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/objdetect/aruco_detector.hpp>
 #include <stdexcept>
@@ -551,7 +552,7 @@ void checkBodyAmbiguity(const RigidBody& body, bool flat) {
     config.bodies = {body};
     MarkerTracker tracked(config);
     int seen = 0, markerAmbiguous = 0, bodyAmbiguous = 0, plainFlips = 0;
-    int confidentFlips = 0, settledFlips = 0, trackedFlips = 0;
+    int confidentFlips = 0, settledFlips = 0, trackedFlips = 0, outliers = 0;
     std::string ambiguousPitches;
     for (int f = 0; f < 36; ++f) {
         const double pitch = 50.0 - f;
@@ -583,6 +584,7 @@ void checkBodyAmbiguity(const RigidBody& body, bool flat) {
         for (const auto& o : alone) markerAmbiguous += o.ambiguous;
         const BodyObservation& b = found[0];
         trackedFlips += flipped(foundTracked[0].pose, foundTracked[0].alternatePose, truth.rotation);
+        outliers += static_cast<int>(b.outlierMarkerIds.size() + foundTracked[0].outlierMarkerIds.size());
         if (b.ambiguous) {
             ++bodyAmbiguous;
             ambiguousPitches += cv::format(" %.0f", pitch);
@@ -605,6 +607,7 @@ void checkBodyAmbiguity(const RigidBody& body, bool flat) {
     CHECK(confidentFlips == 0);
     CHECK(settledFlips == 0);
     CHECK(trackedFlips == 0);
+    CHECK(outliers == 0);  // small, noisy markers still all count
 }
 
 void flatBodyAmbiguity() { checkBodyAmbiguity(grid(1, 0, 3, 3, 1.5 * kSize), true); }
@@ -652,13 +655,61 @@ void bodyFromSomeMarkers() {
     CHECK(twice.bodyObservations().empty());
 }
 
+// A marker with one of a body's IDs that is not on the body, such as another object's, is left
+// out of the body's pose, which it would otherwise drag away. When the only two markers in view
+// disagree, the body is found only from where it was last seen.
+void bodyIgnoresOutliers() {
+    const StandardCameraModel camera(intrinsics(true));
+    TrackerConfig config;
+    config.bodies = {grid(1, 0, 3, 2, 1.5 * kSize)};
+    const Pose truth = makePose({0.03, 0, 0.6}, 20, -15, 10);
+    auto markers = place(config.bodies[0], truth);
+    markers[5].pose = makePose({-0.3, 0.12, 0.7}, -20, 30, 0);  // on something else
+    const cv::Mat image = render(markers, camera);
+
+    TrackerConfig trusting = config;
+    trusting.bodyOutlierFraction = std::numeric_limits<double>::infinity();
+    MarkerTracker tracker(config), naive(trusting);
+    tracker.process(view(image), camera);
+    naive.process(view(image), camera);
+    CHECK(tracker.bodyObservations().size() == 1 && naive.bodyObservations().size() == 1);
+    if (tracker.bodyObservations().size() == 1 && naive.bodyObservations().size() == 1) {
+        const BodyObservation &b = tracker.bodyObservations()[0], &n = naive.bodyObservations()[0];
+        const double error = distance(b.pose.position, truth.position);
+        const double naiveError = distance(n.pose.position, truth.position);
+        std::printf("  stray marker 5: body %.2f mm off when left out, %.1f mm when counted\n",
+                    error * 1000, naiveError * 1000);
+        CHECK((b.markerIds == std::vector<int>{0, 1, 2, 3, 4}));
+        CHECK((b.outlierMarkerIds == std::vector<int>{5}));
+        CHECK(error < 0.005 * truth.position.z);
+        CHECK(degrees(angleBetween(b.pose.rotation, truth.rotation)) < 0.5);
+        CHECK(n.outlierMarkerIds.empty());
+        CHECK(naiveError > 10 * error);  // otherwise this test exercises nothing
+    }
+
+    const cv::Mat split = render({markers[0], markers[5]}, camera);
+    MarkerTracker fresh(config);
+    fresh.process(view(split), camera);
+    CHECK(fresh.bodyObservations().empty());
+    MarkerTracker seen(config);
+    seen.process(view(image), camera);
+    seen.process(view(split), camera);
+    CHECK(seen.bodyObservations().size() == 1);
+    if (seen.bodyObservations().size() == 1) {
+        const BodyObservation& b = seen.bodyObservations()[0];
+        CHECK((b.markerIds == std::vector<int>{0}));
+        CHECK((b.outlierMarkerIds == std::vector<int>{5}));
+        CHECK(distance(b.pose.position, truth.position) < 0.01 * truth.position.z);
+    }
+}
+
 // A grid smeared by motion blur is followed through its recovered markers.
 void bodyThroughBlur() {
     const StandardCameraModel camera(intrinsics(false));
     TrackerConfig config;
     config.bodies = {grid(1, 0, 2, 1, 1.5 * kSize)};
     MarkerTracker tracker(config);
-    int found = 0, recovered = 0;
+    int found = 0, recovered = 0, outliers = 0;
     double worstErrorM = 0;
     for (int f = 0; f <= 4; ++f) {
         const Pose truth = makePose({-0.06 + 0.012 * f, 0.02, 0.5}, 10, 15, 5);
@@ -668,12 +719,14 @@ void bodyThroughBlur() {
         for (const auto& b : tracker.bodyObservations()) {
             ++found;
             recovered += b.recovered;
+            outliers += static_cast<int>(b.outlierMarkerIds.size());
             worstErrorM = std::max(worstErrorM, distance(b.pose.position, truth.position));
         }
     }
     std::printf("  found %d/5, %d recovered, worst %.1f mm\n", found, recovered, worstErrorM * 1000);
     CHECK(found == 5);
     CHECK(recovered > 0);
+    CHECK(outliers == 0);
     CHECK(worstErrorM < 0.05);
 }
 
@@ -727,6 +780,9 @@ void bodyConfigAndFiles() {
     CHECK(rejects([](auto& b) { b[0].markers[0].id = -1; }));
     CHECK(rejects([](auto& b) { b[0].markers[0].pose.rotation = {0, 0, 0, 0}; }));
     CHECK(rejects([](auto& b) { b[0].markers[0].pose.position.x = std::nan(""); }));
+    TrackerConfig noOutliers;
+    noOutliers.bodyOutlierFraction = 0;
+    CHECK(throws<std::invalid_argument>([&] { MarkerTracker t(noOutliers); }));
 }
 
 // The webcam waits out failed reads for its retry time, counted from the first failure since
@@ -772,6 +828,7 @@ int main(int argc, char** argv) {
         {"flat_body_ambiguity", flatBodyAmbiguity},
         {"book_body_ambiguity", bookBodyAmbiguity},
         {"body_from_some_markers", bodyFromSomeMarkers},
+        {"body_ignores_outliers", bodyIgnoresOutliers},
         {"body_through_blur", bodyThroughBlur},
         {"body_config_and_files", bodyConfigAndFiles},
     };

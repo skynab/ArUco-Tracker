@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 22, and with
+Then run the tests, which use ray-traced images and need no camera. There are 23, and with
 `-j 4` they take about 30 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
 ray-trace 36 frames each:
 

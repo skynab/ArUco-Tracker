@@ -77,6 +77,11 @@ struct BodyObservation {
     /// the image is left out.
     std::vector<int> markerIds;
 
+    /// Markers of the body that were seen but did not fit the others, so were left out too:
+    /// one that came loose, say, or another object's marker with the same ID. See
+    /// TrackerConfig::bodyOutlierFraction.
+    std::vector<int> outlierMarkerIds;
+
     /// As in MarkerObservation: a second pose that fits nearly as well, and whether the image
     /// alone cannot tell the two apart. Markers spread over the body rarely leave one.
     std::optional<Pose> alternatePose;
@@ -118,6 +123,13 @@ struct TrackerConfig {
     /// Objects to track as a whole. A marker belongs to at most one body, and is still
     /// reported on its own as well. See MarkerTracker::bodyObservations().
     std::vector<RigidBody> bodies;
+
+    /// A body's pose comes from the markers that most of them agree on. A marker counts as
+    /// agreeing when its corners lie within this share of its side in the image, RMS, of where
+    /// the body puts them, or within 2 pixels; the others are BodyObservation::outlierMarkerIds.
+    /// When no two of a body's markers agree, the body is found only if it was seen within
+    /// historyFrames, from the marker nearest where it was. Infinity keeps every marker.
+    double bodyOutlierFraction = 0.25;
 };
 
 /// Detects markers and estimates their poses. Not thread-safe; use one per camera.
