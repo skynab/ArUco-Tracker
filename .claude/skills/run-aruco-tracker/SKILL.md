@@ -1,0 +1,129 @@
+---
+name: run-aruco-tracker
+description: Build and run the ArUco-Tracker apps (track_demo, make_target, calibrate, benchmark) and drive them to a visible result. Use this whenever you are asked to run, start, launch, build, try, demo or screenshot this program or any of its apps, to check that a change works in the real apps rather than only in tests, to run its tests or benchmark, or to track markers from a webcam or an image folder, on Windows or macOS.
+---
+
+# Run ArUco-Tracker
+
+A C++17 library that finds ArUco markers and estimates their poses, plus four command-line apps
+in `apps/`. OpenCV 4.7+ comes from vcpkg (pinned by `builtin-baseline` in `vcpkg.json`), or from
+Homebrew for macOS development. Run the scripts below from the repository root with `bash`
+(Git Bash on Windows).
+
+## 1. Build
+
+```bash
+bash .claude/skills/run-aruco-tracker/scripts/build.sh
+```
+
+Run it in the background: the first configure on a machine compiles OpenCV and its codecs
+through vcpkg, which took 25 minutes, 22 of them for OpenCV. vcpkg keeps the results in its
+binary cache (`%LOCALAPPDATA%\vcpkg\archives` on Windows), keyed on the compiler version. With
+the same Visual Studio, a fresh build folder then configures in about 2 minutes, and
+reconfiguring an existing one takes seconds; the build itself takes under a minute. CMake
+prints only `Running vcpkg install` until vcpkg finishes, and vcpkg's log,
+`build/vcpkg-manifest-install.log`, appears only then.
+
+On Windows, CMake, the compiler and vcpkg are not on PATH. The script finds the newest Visual
+Studio that has the C++ x64 tools with `vswhere` and uses the CMake and vcpkg inside it: that
+CMake knows its own Visual Studio generator, while an older one may not. Set `VCPKG_ROOT` first
+to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. The triplet is
+`x64-windows`, so OpenCV is a set of DLLs that the build copies next to the apps in
+`build/apps/Release/`.
+
+Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
+are not yours). Leave them alone; they only slow this one down.
+
+Then run the tests, which use ray-traced images and need no camera. There are 12, and they take
+about 20 seconds:
+
+```bash
+ctest --test-dir build -C Release -j 4 --output-on-failure   # drop -C Release on macOS
+```
+
+On Windows `ctest` is next to the CMake the script used, in
+`<Visual Studio>/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin`; put that on PATH first.
+
+## 2. Drive it without a camera
+
+```bash
+bash .claude/skills/run-aruco-tracker/scripts/smoke.sh
+```
+
+It prints marker 7 with `make_target`, checks that `calibrate` starts, tracks the marker from an
+image folder with `track_demo --headless`, and requires a CSV pose row for ID 7 in frame 0, the
+same check as CI. It also saves the annotated frame as
+`build/smoke/annotated/frame_000000.png`. Open that image and look at it: the marker should have
+a yellow outline, a red X axis to the right and a green Y axis upwards from its centre, and
+`ID 7 (ambiguous)` with its position and rotation above it, under a red `UNCALIBRATED` label.
+The blue Z axis points at the camera, so it shows only as a dot. A missing outline means
+detection failed even if a row printed.
+
+Expected, not errors: the `warning: no --calib file` line (without a calibration `track_demo`
+assumes a 60 degree field of view, so distances are only rough), and `ambiguous` set to 1,
+because a single marker seen face-on fits two poses equally well.
+
+## 3. The apps
+
+Executables are in `build/apps/Release/*.exe` on Windows and `build/apps/` on macOS. Every app
+takes `--help`. Options need the `--name=value` form: with `--name value` the option gets the
+value `true`, so `--id 3` fails with `can not convert: [true] to [int]`, and `--out marker.png`
+tries to write a file called `true` and fails with `could not find a writer for the specified
+extension`.
+
+| App | What to run | Needs a person? |
+|---|---|---|
+| `make_target` | `--id=0 --size-mm=50 --out=marker.png`, or `--board --out=board.png` for the calibration board | No |
+| `track_demo` | `--images=<folder> --headless` for CSV; `--save=<existing folder>` for annotated frames; no `--images` for the webcam window | Only for the webcam |
+| `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc cancels | Yes: someone moves a printed board |
+| `benchmark` | `--frames=20` for a quick run (about 10 seconds); `--threads=1` for single-threaded times | No |
+
+Webcam and image options shared by `track_demo` and `calibrate`: `--camera=<index>` (default 0),
+`--width=` and `--height=` (default 1280x720), `--images=<folder>` of PNG, JPEG or BMP files read
+in name order at 30 frames per second of timestamps.
+
+### Live webcam
+
+On Windows, `WebcamSource` sets `OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS=0` before it opens the
+camera, unless that variable is already set. With Media Foundation's hardware transforms on,
+opening a Logitech BRIO on Intel HD Graphics 630 never returned; with them off it opens in
+under a second and streamed about 27 frames per second. Turning off OpenCV's D3D11 acceleration
+(`CAP_PROP_HW_ACCELERATION`) does not stop the hang; only this variable does. If a camera hangs
+anyway, the program prints nothing at all, not even the `no --calib file` warning, because the
+camera opens before that line. Add `OPENCV_LOG_LEVEL=DEBUG` to see where: in this hang the log
+ends at `initStream ... MFVideoFormat_RGB32` with no `grabbed frame` lines after it, and setting
+the variable to 1 brings it back.
+
+`track_demo` with no `--images` opens camera 0 and a window called `track_demo`; Esc or `q`
+quits. It shows anything beyond the `UNCALIBRATED` label only when a marker from the 4x4_50
+dictionary is in view, printed or on a phone screen. The window shows the user's camera, so let
+them look at it rather than taking screenshots, and do not leave it running unattended: start
+it only when they are there, or give them the command.
+
+To check the camera without a window, run headless for a fixed time:
+
+```bash
+timeout -k 3 20 build/apps/Release/track_demo --headless
+```
+
+It prints one CSV row per marker per frame. The header and warning can stay buffered, and be
+lost when `timeout` stops the program, if no marker is seen; add `OPENCV_LOG_LEVEL=DEBUG` and
+count `grabbed frame` lines to prove frames arrive. A camera that cannot be opened ends it with
+`error: cannot open camera 0`. Keep `-k 3`: once frames are flowing, a plain `timeout` did not
+stop it on time.
+
+Pass `--calib=camera.yml` from `calibrate` for real distances; its image size must match the
+camera's, or `track_demo` stops with an error naming both sizes.
+
+## If something fails
+
+- **vcpkg cannot find the baseline commit:** it needs network access to fetch the
+  `microsoft/vcpkg` registry at the commit pinned in `vcpkg.json`.
+- **No Visual Studio found:** install Visual Studio or its Build Tools with the "Desktop
+  development with C++" workload, which includes CMake and vcpkg.
+- **`track_demo` exits at once in a window with `--images`:** expected; it closes when the folder
+  runs out. Use `--save` to keep frames.
+- **macOS:** the steps come from the README and have not been run by this skill. Install with
+  `brew install cmake ninja opencv`. Builds against Homebrew's OpenCV are for development only,
+  because it links a GPL FFmpeg. On first webcam use macOS asks for camera access for the app
+  that started the program.
