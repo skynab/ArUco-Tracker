@@ -16,6 +16,7 @@ foreach(name
     pinhole_poses distorted_poses optitrack_poses optitrack_formula camera_model_formula
     multiple_markers image_formats history_prevents_flips duplicate_ids
     calibration_files invalid_input all_dictionaries recovers_blurred_markers
-    webcam_read_retry)
+    webcam_read_retry flat_body_poses book_body_poses flat_body_ambiguity book_body_ambiguity
+    body_from_some_markers body_through_blur body_config_and_files)
   add_test(NAME ${name} COMMAND tracker_test ${name})
 endforeach()

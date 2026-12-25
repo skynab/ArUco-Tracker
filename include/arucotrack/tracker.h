@@ -52,6 +52,42 @@ enum class CornerRefinement {
     AprilTag,  ///< AprilTag's method; slowest.
 };
 
+/// Several markers fixed to one rigid object, such as a flat board or a cube, at known places on
+/// it. Together they give the object one pose, more precise than any single marker's, and once
+/// they are spread out, free of the two-pose ambiguity of a single flat marker.
+struct RigidBody {
+    int id = 0;
+
+    struct Marker {
+        int id = -1;
+        /// Marker-to-body transform: the marker's centre and axes in the body's frame, in
+        /// metres. The body's frame is the user's choice.
+        Pose pose;
+    };
+    /// Each marker has the side TrackerConfig::markerSizeMeters.
+    std::vector<Marker> markers;
+};
+
+struct BodyObservation {
+    int id = -1;
+    Pose pose;  ///< Body-to-camera, in metres.
+    double reprojectionErrorPx = 0;  ///< RMS over the corners of the markers used.
+
+    /// The markers the pose comes from, in ascending order. A marker whose ID appears twice in
+    /// the image is left out.
+    std::vector<int> markerIds;
+
+    /// As in MarkerObservation: a second pose that fits nearly as well, and whether the image
+    /// alone cannot tell the two apart. Markers spread over the body rarely leave one.
+    std::optional<Pose> alternatePose;
+    double alternateReprojectionErrorPx = 0;
+    bool ambiguous = false;
+
+    /// True when no marker of the body decoded and the pose comes from recovered ones, which
+    /// are less precise. Recovered markers are used only then.
+    bool recovered = false;
+};
+
 struct TrackerConfig {
     Dictionary dictionary = Dictionary::Aruco4x4_50;
 
@@ -78,6 +114,10 @@ struct TrackerConfig {
 
     /// How many consecutive missed frames a marker's history survives.
     int historyFrames = 15;
+
+    /// Objects to track as a whole. A marker belongs to at most one body, and is still
+    /// reported on its own as well. See MarkerTracker::bodyObservations().
+    std::vector<RigidBody> bodies;
 };
 
 /// Detects markers and estimates their poses. Not thread-safe; use one per camera.
@@ -99,9 +139,17 @@ public:
     /// Useful for showing why a marker is missed.
     const std::vector<std::array<Point2, 4>>& rejectedCandidates() const;
 
+    /// The configured bodies found in the last frame, from the markers process() returned.
+    const std::vector<BodyObservation>& bodyObservations() const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+/// YAML/XML/JSON, chosen by file extension, as `make_target --grid` writes them. Both throw
+/// std::runtime_error on failure.
+void saveBodies(const std::string& path, const std::vector<RigidBody>& bodies);
+std::vector<RigidBody> loadBodies(const std::string& path);
 
 }  // namespace arucotrack

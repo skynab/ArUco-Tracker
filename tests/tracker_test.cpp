@@ -455,6 +455,280 @@ void allDictionaries() {
     }
 }
 
+// A flat grid of markers centred on the body's origin, cols by rows with centres `pitch` apart
+// and IDs from firstId along each row from the top left: the layout of make_target --grid.
+RigidBody grid(int id, int firstId, int cols, int rows, double pitch) {
+    RigidBody body;
+    body.id = id;
+    for (int r = 0; r < rows; ++r)
+        for (int c = 0; c < cols; ++c)
+            body.markers.push_back(
+                {firstId + r * cols + c,
+                 {{(c - (cols - 1) / 2.0) * pitch, ((rows - 1) / 2.0 - r) * pitch, 0}, {}}});
+    return body;
+}
+
+// Two markers on each page of an open book that faces the camera, the pages turned 30 degrees
+// either way about the spine (the body's Y axis): markers that are not all in one plane.
+RigidBody book(int id, int firstId) {
+    RigidBody body;
+    body.id = id;
+    const double along = 0.05, angle = 30 * kPi / 180;
+    for (int page = 0; page < 2; ++page) {
+        const double side = page == 0 ? -1 : 1;
+        for (int row = 0; row < 2; ++row)
+            body.markers.push_back(
+                {firstId + 2 * page + row,
+                 {{side * along * std::cos(angle), row == 0 ? 0.04 : -0.04, along * std::sin(angle)},
+                  axisAngle({0, 1, 0}, -side * 30)}});
+    }
+    return body;
+}
+
+// The markers of `body`, posed as the body is at `pose`, for render().
+std::vector<Marker> place(const RigidBody& body, const Pose& pose, double marginCells = 1.5) {
+    std::vector<Marker> markers;
+    for (const RigidBody::Marker& m : body.markers)
+        markers.push_back({m.id, compose(pose, m.pose), marginCells});
+    return markers;
+}
+
+// Every marker of a body counts towards its pose, which is unambiguous and more accurate than
+// any one marker's.
+void checkBodyPoses(const RigidBody& body) {
+    const StandardCameraModel camera(intrinsics(true));
+    const Pose poses[] = {
+        makePose({0, 0, 0.5}, 20, 10, 0),          makePose({0.05, -0.03, 0.6}, -35, 20, 45),
+        makePose({-0.1, 0.05, 0.7}, 10, -40, 90),  makePose({0.1, 0.05, 0.8}, 45, 15, 170),
+        makePose({0, 0, 0.6}, 0, 0, 0),
+    };
+    TrackerConfig config;
+    config.bodies = {body};
+    std::vector<int> ids;
+    for (const auto& m : body.markers) ids.push_back(m.id);
+    for (const Pose& truth : poses) {
+        MarkerTracker tracker(config);
+        const auto markers = tracker.process(view(render(place(body, truth), camera)), camera);
+        const auto& found = tracker.bodyObservations();
+        CHECK(markers.size() == body.markers.size());
+        CHECK(found.size() == 1);
+        if (found.size() != 1) continue;
+        const BodyObservation& b = found[0];
+        double worstMarkerDeg = 0;
+        for (const auto& o : markers)
+            for (const auto& m : body.markers)
+                if (m.id == o.id)
+                    worstMarkerDeg = std::max(
+                        worstMarkerDeg,
+                        degrees(angleBetween(o.pose.rotation, compose(truth, m.pose).rotation)));
+        const double positionError = distance(b.pose.position, truth.position);
+        const double angleError = degrees(angleBetween(b.pose.rotation, truth.rotation));
+        std::printf("  body %d at z=%.2f m: position error %.2f mm, rotation error %.2f deg "
+                    "(markers up to %.2f), reprojection %.3f px\n",
+                    b.id, truth.position.z, positionError * 1000, angleError, worstMarkerDeg,
+                    b.reprojectionErrorPx);
+        CHECK(b.id == body.id);
+        CHECK(b.markerIds == ids);
+        CHECK(!b.ambiguous && !b.recovered);
+        CHECK(positionError < 0.005 * truth.position.z);
+        CHECK(angleError < 0.5);
+        CHECK(angleError <= worstMarkerDeg);
+        CHECK(b.reprojectionErrorPx < 0.5);
+    }
+}
+
+void flatBodyPoses() { checkBodyPoses(grid(1, 0, 3, 2, 1.5 * kSize)); }
+void bookBodyPoses() { checkBodyPoses(book(2, 10)); }
+
+// Far away and nearly face-on, a small marker fits two poses about equally well and, without
+// history, often takes the wrong one. A body whose markers are not all in one plane is never
+// ambiguous. A flat grid, three times as wide as a marker, still is in its most face-on views,
+// less often than its markers; history then keeps it from flipping, as it does for markers.
+// Wherever a body is unambiguous it is right, and so are its markers.
+void checkBodyAmbiguity(const RigidBody& body, bool flat) {
+    const StandardCameraModel camera(intrinsics(false));
+    TrackerConfig config;
+    config.bodies = {body};
+    MarkerTracker tracked(config);
+    int seen = 0, markerAmbiguous = 0, bodyAmbiguous = 0, plainFlips = 0;
+    int confidentFlips = 0, settledFlips = 0, trackedFlips = 0;
+    std::string ambiguousPitches;
+    for (int f = 0; f < 36; ++f) {
+        const double pitch = 50.0 - f;
+        const Pose truth = makePose({0.02, 0.01, 1.8}, pitch, 0, 20);
+        // A flip: the pose not taken was the right one.
+        const auto flipped = [](const Pose& pose, const std::optional<Pose>& other,
+                                const Quaternion& right) {
+            return other && angleBetween(other->rotation, right) < angleBetween(pose.rotation, right);
+        };
+        const auto markerFlips = [&](const std::vector<MarkerObservation>& observations) {
+            int flips = 0;
+            for (const auto& o : observations)
+                for (const auto& m : body.markers)
+                    if (m.id == o.id)
+                        flips += flipped(o.pose, o.alternatePose, compose(truth, m.pose).rotation);
+            return flips;
+        };
+        const cv::Mat image = render(place(body, truth), camera, 4, 300 + f);
+        // New trackers, so that no history helps.
+        MarkerTracker plain{TrackerConfig{}}, withBody(config);
+        const auto alone = plain.process(view(image), camera);
+        const auto onBody = withBody.process(view(image), camera);
+        tracked.process(view(image), camera);
+        const auto& found = withBody.bodyObservations();
+        const auto& foundTracked = tracked.bodyObservations();
+        if (found.size() != 1 || foundTracked.size() != 1) continue;
+        ++seen;
+        plainFlips += markerFlips(alone);
+        for (const auto& o : alone) markerAmbiguous += o.ambiguous;
+        const BodyObservation& b = found[0];
+        trackedFlips += flipped(foundTracked[0].pose, foundTracked[0].alternatePose, truth.rotation);
+        if (b.ambiguous) {
+            ++bodyAmbiguous;
+            ambiguousPitches += cv::format(" %.0f", pitch);
+            continue;
+        }
+        confidentFlips += flipped(b.pose, b.alternatePose, truth.rotation);
+        settledFlips += markerFlips(onBody);
+    }
+    std::printf("  body %d: seen %d/36, ambiguous %d (at pitch%s), markers ambiguous %d; "
+                "flips: markers alone %d, unambiguous body %d, its markers %d, body with "
+                "history %d\n",
+                body.id, seen, bodyAmbiguous,
+                ambiguousPitches.empty() ? " -" : ambiguousPitches.c_str(), markerAmbiguous,
+                plainFlips, confidentFlips, settledFlips, trackedFlips);
+    CHECK(seen == 36);
+    CHECK(markerAmbiguous > 0);
+    CHECK(plainFlips > 0);  // otherwise this test exercises nothing
+    CHECK(bodyAmbiguous * 4 <= seen);
+    if (!flat) CHECK(bodyAmbiguous == 0);
+    CHECK(confidentFlips == 0);
+    CHECK(settledFlips == 0);
+    CHECK(trackedFlips == 0);
+}
+
+void flatBodyAmbiguity() { checkBodyAmbiguity(grid(1, 0, 3, 3, 1.5 * kSize), true); }
+void bookBodyAmbiguity() { checkBodyAmbiguity(book(2, 10), false); }
+
+// Markers out of view, or seen twice, are left out. One marker alone still gives the body's
+// pose, as that marker's pose moved by its place on the body.
+void bodyFromSomeMarkers() {
+    const StandardCameraModel camera(intrinsics(true));
+    TrackerConfig config;
+    config.bodies = {grid(1, 0, 3, 2, 1.5 * kSize)};
+    const RigidBody& body = config.bodies[0];
+    const Pose truth = makePose({0.02, 0, 0.6}, 25, -15, 10);
+    const auto markers = place(body, truth);
+
+    MarkerTracker tracker(config);
+    tracker.process(view(render({markers[0], markers[4]}, camera)), camera);
+    CHECK(tracker.bodyObservations().size() == 1);
+    if (tracker.bodyObservations().size() == 1) {
+        const BodyObservation& b = tracker.bodyObservations()[0];
+        CHECK((b.markerIds == std::vector<int>{0, 4}));
+        CHECK(distance(b.pose.position, truth.position) < 0.005 * truth.position.z);
+        CHECK(degrees(angleBetween(b.pose.rotation, truth.rotation)) < 1);
+    }
+
+    MarkerTracker single(config);
+    const auto found = single.process(view(render({markers[5]}, camera)), camera);
+    CHECK(found.size() == 1 && single.bodyObservations().size() == 1);
+    if (found.size() == 1 && single.bodyObservations().size() == 1) {
+        const Pose expected = compose(found[0].pose, inverse(body.markers[5].pose));
+        const BodyObservation& b = single.bodyObservations()[0];
+        CHECK((b.markerIds == std::vector<int>{5}));
+        CHECK(distance(b.pose.position, expected.position) < 1e-6);
+        CHECK(angleBetween(b.pose.rotation, expected.rotation) < 1e-5);
+    }
+
+    // A second marker 0 elsewhere: neither can be placed on the body.
+    MarkerTracker twice(config);
+    twice.process(view(render({markers[0], markers[1], {0, makePose({-0.25, 0.15, 0.6}, 0, 0, 0)}},
+                              camera)), camera);
+    CHECK(twice.bodyObservations().size() == 1);
+    if (twice.bodyObservations().size() == 1)
+        CHECK((twice.bodyObservations()[0].markerIds == std::vector<int>{1}));
+    twice.process(view(cv::Mat(kHeight, kWidth, CV_8UC1, cv::Scalar(120))), camera);
+    CHECK(twice.bodyObservations().empty());
+}
+
+// A grid smeared by motion blur is followed through its recovered markers.
+void bodyThroughBlur() {
+    const StandardCameraModel camera(intrinsics(false));
+    TrackerConfig config;
+    config.bodies = {grid(1, 0, 2, 1, 1.5 * kSize)};
+    MarkerTracker tracker(config);
+    int found = 0, recovered = 0;
+    double worstErrorM = 0;
+    for (int f = 0; f <= 4; ++f) {
+        const Pose truth = makePose({-0.06 + 0.012 * f, 0.02, 0.5}, 10, 15, 5);
+        cv::Mat image = render(place(config.bodies[0], truth), camera);
+        if (f > 0) cv::blur(image, image, {16, 1});
+        tracker.process(view(image), camera);
+        for (const auto& b : tracker.bodyObservations()) {
+            ++found;
+            recovered += b.recovered;
+            worstErrorM = std::max(worstErrorM, distance(b.pose.position, truth.position));
+        }
+    }
+    std::printf("  found %d/5, %d recovered, worst %.1f mm\n", found, recovered, worstErrorM * 1000);
+    CHECK(found == 5);
+    CHECK(recovered > 0);
+    CHECK(worstErrorM < 0.05);
+}
+
+void bodyConfigAndFiles() {
+    const Pose p = makePose({0.1, -0.2, 0.7}, 20, 30, 40);
+    const Pose identity = compose(p, inverse(p));
+    CHECK(distance(identity.position, {}) < 1e-12 && angleBetween(identity.rotation, {}) < 1e-9);
+    CHECK(distance(transform(inverse(p), transform(p, {1, 2, 3})), {1, 2, 3}) < 1e-12);
+
+    const std::vector<RigidBody> bodies{grid(1, 0, 2, 2, 0.075), book(2, 10)};
+    for (const char* extension : {".yml", ".json"}) {
+        const auto path =
+            (std::filesystem::temp_directory_path() / (std::string("arucotrack_test_bodies") + extension))
+                .string();
+        saveBodies(path, bodies);
+        const auto loaded = loadBodies(path);
+        std::filesystem::remove(path);
+        CHECK(loaded.size() == bodies.size());
+        for (std::size_t i = 0; i < std::min(loaded.size(), bodies.size()); ++i) {
+            CHECK(loaded[i].id == bodies[i].id);
+            CHECK(loaded[i].markers.size() == bodies[i].markers.size());
+            for (std::size_t j = 0; j < std::min(loaded[i].markers.size(), bodies[i].markers.size()); ++j) {
+                const auto &a = loaded[i].markers[j], &b = bodies[i].markers[j];
+                CHECK(a.id == b.id);
+                CHECK(a.pose.position.x == b.pose.position.x && a.pose.position.y == b.pose.position.y &&
+                      a.pose.position.z == b.pose.position.z);
+                CHECK(a.pose.rotation.w == b.pose.rotation.w && a.pose.rotation.x == b.pose.rotation.x &&
+                      a.pose.rotation.y == b.pose.rotation.y && a.pose.rotation.z == b.pose.rotation.z);
+            }
+        }
+        CHECK(throws<std::runtime_error>([&] { loadBodies(path); }));
+    }
+    const auto calibration = (std::filesystem::temp_directory_path() / "arucotrack_test_nobodies.yml").string();
+    saveIntrinsics(calibration, intrinsics(false));
+    CHECK(throws<std::runtime_error>([&] { loadBodies(calibration); }));
+    std::filesystem::remove(calibration);
+
+    const auto rejects = [](const std::function<void(std::vector<RigidBody>&)>& spoil) {
+        std::vector<RigidBody> b{grid(1, 0, 2, 1, 0.075), grid(2, 5, 2, 1, 0.075)};
+        spoil(b);
+        TrackerConfig config;
+        config.bodies = b;
+        return throws<std::invalid_argument>([&] { MarkerTracker t(config); });
+    };
+    CHECK(!rejects([](auto&) {}));
+    CHECK(!rejects([](auto& b) { b[0].markers[0].pose.rotation = {2, 0, 0, 0}; }));
+    CHECK(rejects([](auto& b) { b[1].id = 1; }));
+    CHECK(rejects([](auto& b) { b[1].markers[0].id = 0; }));
+    CHECK(rejects([](auto& b) { b[0].markers[1].id = 0; }));
+    CHECK(rejects([](auto& b) { b[0].markers.clear(); }));
+    CHECK(rejects([](auto& b) { b[0].markers[0].id = -1; }));
+    CHECK(rejects([](auto& b) { b[0].markers[0].pose.rotation = {0, 0, 0, 0}; }));
+    CHECK(rejects([](auto& b) { b[0].markers[0].pose.position.x = std::nan(""); }));
+}
+
 // The webcam waits out failed reads for its retry time, counted from the first failure since
 // the last good read, so a long pause between reads does not count. A limit of 0 ends at once.
 void webcamReadRetry() {
@@ -493,6 +767,13 @@ int main(int argc, char** argv) {
         {"all_dictionaries", allDictionaries},
         {"recovers_blurred_markers", recoversBlurredMarkers},
         {"webcam_read_retry", webcamReadRetry},
+        {"flat_body_poses", flatBodyPoses},
+        {"book_body_poses", bookBodyPoses},
+        {"flat_body_ambiguity", flatBodyAmbiguity},
+        {"book_body_ambiguity", bookBodyAmbiguity},
+        {"body_from_some_markers", bodyFromSomeMarkers},
+        {"body_through_blur", bodyThroughBlur},
+        {"body_config_and_files", bodyConfigAndFiles},
     };
     int ran = 0;
     for (const auto& [name, test] : tests) {

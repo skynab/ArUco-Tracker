@@ -1,8 +1,9 @@
 # Aruko-Tracker
 
 A small C++17 library that finds ArUco markers in an image and estimates their position and
-orientation, with a webcam example. Camera code sits behind an interface, so the webcam can be
-replaced (for example by the OptiTrack Camera SDK) without changing the tracker.
+orientation, and those of objects that carry several markers, with a webcam example. Camera code
+sits behind an interface, so the webcam can be replaced (for example by the OptiTrack Camera
+SDK) without changing the tracker.
 
 ## Build
 
@@ -48,7 +49,8 @@ cmake -S . -B build-vcpkg -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsyste
    ```
 
 Options need the `--name=value` form. Use `--dict=6x6_250` and the like to choose the marker
-type (see below), `--camera=1` for another webcam, `--images=folder` to read files instead,
+type (see below), `--bodies=grid.yml` to track several markers as one object (see "Objects with
+several markers"), `--camera=1` for another webcam, `--images=folder` to read files instead,
 `--headless` for CSV output, `--frames=300` to stop after that many frames, and `--help` for the
 rest. On first use, macOS asks for camera access for the app that started the program; use the
 Terminal app if no prompt appears.
@@ -69,10 +71,10 @@ the full list. The settings change while it runs, and each also has a command-li
 
 `c` outlines in magenta the shapes the detector found but could not decode, space pauses, `s`
 saves a snapshot, and Esc or `q` quits. The panel also shows the camera's frame rate and
-brightness, the detection time, and how many markers were found and recovered; each marker's
-label gives its speed in pixels per frame. While the frame is paused, a change detects the frozen
-frame again, without the motion history that recovery needs. With `--images`, the window stays on
-the last image until you quit.
+brightness, the detection time, how many markers were found and recovered, and how many bodies;
+each marker's label gives its speed in pixels per frame. While the frame is paused, a change
+detects the frozen frame again, without the motion history that recovery needs. With `--images`,
+the window stays on the last image until you quit.
 
 The webcam's own exposure and gain are put back when `track_demo` quits, also after Ctrl+C, but
 not if the process is killed.
@@ -100,6 +102,44 @@ second smears by 13 pixels, which is where a 100-pixel marker starts to drop out
 In synthetic tests with a 1280x720 image, 12 pixels of blur already stopped 29% of markers
 decoding and 16 pixels stopped 62%, while recovery kept all of them in a test of 16 pixels of
 blur, to within 32 mm at 0.5 m.
+
+## Objects with several markers
+
+Markers fixed to one rigid object at known places, such as a printed grid or the faces of a cube,
+give the object a single pose. Give the tracker their places, and it fits one pose to all their
+corners at once:
+
+```bash
+./build/apps/make_target --grid=3x2 --size-mm=40 --out=grid.png   # also writes grid.yml
+./build/apps/track_demo --calib=camera.yml --size-mm=40 --bodies=grid.yml
+```
+
+`make_target --grid` prints markers with consecutive IDs, from `--id` along each row from the top
+left, `--gap-mm` apart (half the marker side by default, and at least a quarter), and writes their
+places to a body file (`--body` names it and `--body-id` numbers the body). The body's origin is
+the grid's centre and its axes are a marker's. The file assumes the grid is printed at its exact
+size; print it again rather than use a scaled print. For other objects write the file by hand, in
+the format `make_target` writes: for each marker of each body, its `id`, its `position` in metres
+and its `rotation` as a quaternion (w, x, y, z), in the body's frame. Every marker has the side
+given by `--size-mm`, and a marker belongs to at most one body.
+
+`track_demo` draws each body's axes from its origin, with its pose beside them. With
+`--headless`, each frame has a row per body after the rows of its markers; the last column,
+`kind`, says `marker` or `body`, and a body's row has the body's ID.
+
+In synthetic tests, a body gains over its markers in three ways:
+
+- **Precision:** the rotations of a 3x2 grid and of an open book with two markers on each page
+  were within 0.1 degrees of the truth, where single markers were off by up to 1.4 degrees.
+- **No flips:** markers spread out rarely fit two poses (see `ambiguous` under "Use the
+  library"). At 1.8 m, the open book was never ambiguous, and a flat 3x3 grid only within 18
+  degrees of face-on, where its markers always were. The markers of a body found unambiguously
+  take their orientation from it.
+- **Partial views:** any of its markers gives the body's pose. Markers out of view are left
+  out, and so is an ID seen twice.
+
+When blur stops all the markers of a body from decoding, the body is followed through its
+recovered markers and has `recovered` set; recovered markers count only then.
 
 ## Marker types
 
@@ -137,6 +177,19 @@ are +X right, +Y up, +Z out of the printed face.
 A single flat marker can fit two poses equally well when it is small or nearly face-on. Such
 results have `ambiguous` set; the tracker then picks the pose closest to the previous frame and
 returns the other as `alternatePose`.
+
+For objects with several markers, list them in `config.bodies`, or load a body file, before
+creating the tracker; `bodyObservations()` then gives the bodies found in the last frame, with
+body-to-camera poses. `compose()` and `inverse()` combine and reverse poses, for example to get
+a marker's pose from its body's.
+
+```cpp
+config.bodies = arucotrack::loadBodies("grid.yml");
+// ... create the tracker, then for each frame:
+tracker.process(imageView, camera);
+for (const auto& body : tracker.bodyObservations())
+    use(body.id, body.pose);
+```
 
 `TrackerConfig` also sets the corner refinement, the largest threshold window and the number of
 recovery frames, as described under "Moving markers". `rejectedCandidates()` returns the outlines

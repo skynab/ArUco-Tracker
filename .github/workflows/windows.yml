@@ -77,13 +77,17 @@ jobs:
       - name: Check that the apps run
         run: |
           set -o pipefail
-          mkdir frames
+          mkdir frames grid
           {
             ./build/apps/Release/make_target.exe --id=7 --out=frames/marker.png
             ./build/apps/Release/calibrate.exe --help > /dev/null
             ./build/apps/Release/track_demo.exe --images=frames --headless
+            ./build/apps/Release/make_target.exe --grid=3x2 --id=10 --body-id=4 \
+              --out=grid/grid.png --body=grid.yml
+            ./build/apps/Release/track_demo.exe --images=grid --bodies=grid.yml --headless
           } 2>&1 | tee log.txt
           grep -q '^0,0.0000,7,' log.txt
+          grep -q '^0,0.0000,4,.*,body' log.txt
 
       # Builds a separate project against the installed package, with the OpenCV built above.
       - name: Check the installed package

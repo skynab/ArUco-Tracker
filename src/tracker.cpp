@@ -5,8 +5,11 @@
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/objdetect/aruco_detector.hpp>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "dictionary.h"
 
@@ -19,6 +22,13 @@ struct Candidate {
     Pose pose;
     double errorPx = 0;
 };
+
+Quaternion product(const Quaternion& a, const Quaternion& b) {
+    return {a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+            a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w};
+}
 
 // Wraps the caller's pixels without copying them.
 cv::Mat wrap(const ImageView& image) {
@@ -37,11 +47,40 @@ Quaternion toQuaternion(const cv::Vec3d& rvec) {
     return {std::cos(angle / 2), rvec[0] * s, rvec[1] * s, rvec[2] * s};
 }
 
+cv::Vec3d toRotationVector(Quaternion q) {
+    if (q.w < 0) q = {-q.w, -q.x, -q.y, -q.z};  // the same rotation, by at most half a turn
+    const double s = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
+    const double scale = s < 1e-12 ? 2 : 2 * std::atan2(s, q.w) / s;
+    return {q.x * scale, q.y * scale, q.z * scale};
+}
+
 // Corner order matches both ArucoDetector's output and SOLVEPNP_IPPE_SQUARE.
 std::array<cv::Point3d, 4> markerCorners(double size) {
     const double h = size / 2;
     return {{{-h, h, 0}, {h, h, 0}, {h, -h, 0}, {-h, -h, 0}}};
 }
+
+// Turns a pose that solvePnP found in normalised coordinates into a candidate with its RMS
+// error in pixels, or nothing if it is not finite or puts a point behind the camera.
+std::optional<Candidate> evaluate(const cv::Mat& rvec, const cv::Mat& tvec,
+                                  const std::vector<cv::Point3d>& object,
+                                  const std::vector<cv::Point2d>& normalized, double focalPx) {
+    const cv::Vec3d r(rvec.ptr<double>()), t(tvec.ptr<double>());
+    if (!std::isfinite(cv::norm(r)) || !std::isfinite(cv::norm(t))) return std::nullopt;
+    Candidate c;
+    c.pose = {{t[0], t[1], t[2]}, toQuaternion(r)};
+    double sum = 0;
+    for (std::size_t k = 0; k < object.size(); ++k) {
+        const Vec3 p = transform(c.pose, {object[k].x, object[k].y, object[k].z});
+        if (p.z <= 0) return std::nullopt;
+        const double dx = p.x / p.z - normalized[k].x, dy = p.y / p.z - normalized[k].y;
+        sum += dx * dx + dy * dy;
+    }
+    c.errorPx = std::sqrt(sum / static_cast<double>(object.size())) * focalPx;
+    return c;
+}
+
+bool byError(const Candidate& a, const Candidate& b) { return a.errorPx < b.errorPx; }
 
 // Solves in normalised coordinates with an identity camera matrix, so any lens
 // model works. Returns up to two candidates, best first.
@@ -59,25 +98,45 @@ std::vector<Candidate> solve(const Corners& normalized, double markerSize, doubl
     for (std::size_t i = 0; i < rvecs.size(); ++i) {
         // IPPE is closed-form; refine to the actual reprojection minimum.
         cv::solvePnPRefineLM(objectPoints, imagePoints, identity, cv::noArray(), rvecs[i], tvecs[i]);
-        const cv::Vec3d r(rvecs[i].ptr<double>()), t(tvecs[i].ptr<double>());
-
-        Candidate c;
-        c.pose = {{t[0], t[1], t[2]}, toQuaternion(r)};
-        double sum = 0;
-        bool usable = std::isfinite(cv::norm(r)) && std::isfinite(cv::norm(t));
-        for (std::size_t k = 0; usable && k < 4; ++k) {
-            const Vec3 p = transform(c.pose, {object[k].x, object[k].y, object[k].z});
-            usable = p.z > 0;  // Reject solutions behind the camera.
-            const double dx = p.x / p.z - normalized[k].x, dy = p.y / p.z - normalized[k].y;
-            sum += dx * dx + dy * dy;
-        }
-        if (!usable) continue;
-        c.errorPx = std::sqrt(sum / 4) * focalPx;
-        candidates.push_back(c);
+        if (auto c = evaluate(rvecs[i], tvecs[i], objectPoints, imagePoints, focalPx))
+            candidates.push_back(*c);
     }
-    std::sort(candidates.begin(), candidates.end(),
-              [](const Candidate& a, const Candidate& b) { return a.errorPx < b.errorPx; });
+    std::sort(candidates.begin(), candidates.end(), byError);
     return candidates;
+}
+
+// Refines a starting pose to the least-squares fit of all the points.
+std::optional<Candidate> refine(const Pose& start, const std::vector<cv::Point3d>& object,
+                                const std::vector<cv::Point2d>& normalized, double focalPx) {
+    cv::Mat rvec(toRotationVector(start.rotation), true);
+    cv::Mat tvec(cv::Vec3d(start.position.x, start.position.y, start.position.z), true);
+    cv::solvePnPRefineLM(object, normalized, cv::Matx33d::eye(), cv::noArray(), rvec, tvec);
+    return evaluate(rvec, tvec, object, normalized, focalPx);
+}
+
+// Copies the bodies with their rotations normalised; throws if they are inconsistent.
+std::vector<RigidBody> checkedBodies(std::vector<RigidBody> bodies) {
+    std::unordered_set<int> bodyIds, markerIds;
+    for (RigidBody& body : bodies) {
+        const std::string name = "body " + std::to_string(body.id);
+        if (!bodyIds.insert(body.id).second)
+            throw std::invalid_argument("two bodies have the ID " + std::to_string(body.id));
+        if (body.markers.empty()) throw std::invalid_argument(name + " has no markers");
+        for (RigidBody::Marker& m : body.markers) {
+            if (m.id < 0) throw std::invalid_argument(name + " has a negative marker ID");
+            if (!markerIds.insert(m.id).second)
+                throw std::invalid_argument("marker " + std::to_string(m.id) +
+                                            " is listed twice, on one body or on two");
+            Quaternion& q = m.pose.rotation;
+            const Vec3& p = m.pose.position;
+            const double norm = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+            if (!(norm > 1e-9) || !std::isfinite(norm) || !std::isfinite(p.x + p.y + p.z))
+                throw std::invalid_argument(name + ": marker " + std::to_string(m.id) +
+                                            " has an invalid pose");
+            q = {q.w / norm, q.x / norm, q.y / norm, q.z / norm};
+        }
+    }
+    return bodies;
 }
 
 }  // namespace
@@ -92,6 +151,17 @@ Vec3 rotate(const Quaternion& q, const Vec3& v) {
 Vec3 transform(const Pose& pose, const Vec3& p) {
     const Vec3 r = rotate(pose.rotation, p);
     return {r.x + pose.position.x, r.y + pose.position.y, r.z + pose.position.z};
+}
+
+Pose compose(const Pose& outer, const Pose& inner) {
+    return {transform(outer, inner.position), product(outer.rotation, inner.rotation)};
+}
+
+Pose inverse(const Pose& pose) {
+    const Quaternion& q = pose.rotation;
+    const Quaternion back{q.w, -q.x, -q.y, -q.z};
+    const Vec3 t = rotate(back, pose.position);
+    return {{-t.x, -t.y, -t.z}, back};
 }
 
 double angleBetween(const Quaternion& a, const Quaternion& b) {
@@ -176,16 +246,24 @@ struct MarkerTracker::Impl {
         std::uint64_t decodedFrame = 0;  ///< Last frame decoded.
     };
 
+    struct BodyHistory {
+        Quaternion rotation;
+        std::uint64_t frame = 0;  ///< Last frame seen.
+    };
+
     TrackerConfig config;
     cv::aruco::ArucoDetector detector;
     std::unordered_map<int, History> history;
+    std::unordered_map<int, BodyHistory> bodyHistory;
     std::vector<Quad> rejected;
+    std::vector<BodyObservation> bodies;
     std::uint64_t frame = 0;
 
     std::optional<MarkerObservation> observe(int id, const Quad& corners, bool unique,
                                              bool recovered, const ICameraModel& camera);
     void recover(const std::vector<int>& decodedIds, std::vector<MarkerObservation>& observations,
                  const ICameraModel& camera);
+    void solveBodies(std::vector<MarkerObservation>& observations, const ICameraModel& camera);
 };
 
 MarkerTracker::MarkerTracker(const TrackerConfig& config) : impl_(std::make_unique<Impl>()) {
@@ -206,6 +284,7 @@ MarkerTracker::MarkerTracker(const TrackerConfig& config) : impl_(std::make_uniq
     // marker shows up only as the margin and cannot be recovered. 0.05 was OpenCV's old default.
     parameters.minMarkerDistanceRate = 0.05;
     impl_->config = config;
+    impl_->config.bodies = checkedBodies(config.bodies);
     impl_->detector = cv::aruco::ArucoDetector(toOpenCv(config.dictionary), parameters);
 }
 
@@ -213,10 +292,17 @@ MarkerTracker::~MarkerTracker() = default;
 MarkerTracker::MarkerTracker(MarkerTracker&&) noexcept = default;
 MarkerTracker& MarkerTracker::operator=(MarkerTracker&&) noexcept = default;
 
-void MarkerTracker::reset() { impl_->history.clear(); }
+void MarkerTracker::reset() {
+    impl_->history.clear();
+    impl_->bodyHistory.clear();
+}
 
 const std::vector<std::array<Point2, 4>>& MarkerTracker::rejectedCandidates() const {
     return impl_->rejected;
+}
+
+const std::vector<BodyObservation>& MarkerTracker::bodyObservations() const {
+    return impl_->bodies;
 }
 
 std::optional<MarkerObservation> MarkerTracker::Impl::observe(int id, const Quad& corners,
@@ -316,10 +402,117 @@ void MarkerTracker::Impl::recover(const std::vector<int>& decodedIds,
     }
 }
 
+void MarkerTracker::Impl::solveBodies(std::vector<MarkerObservation>& observations,
+                                      const ICameraModel& camera) {
+    bodies.clear();
+    if (config.bodies.empty()) return;
+    // Where each ID is in `observations`, or -1 for an ID seen twice, which cannot be placed.
+    std::unordered_map<int, int> index;
+    for (std::size_t i = 0; i < observations.size(); ++i) {
+        const auto [it, added] = index.emplace(observations[i].id, static_cast<int>(i));
+        if (!added) it->second = -1;
+    }
+    const auto corners = markerCorners(config.markerSizeMeters);
+    const double focalPx = camera.focalLengthPx();
+
+    for (const RigidBody& body : config.bodies) {
+        struct Member {
+            MarkerObservation* observation;
+            const Pose* place;  // marker-to-body
+        };
+        std::vector<Member> members;
+        bool decoded = false;
+        for (const RigidBody::Marker& m : body.markers) {
+            const auto it = index.find(m.id);
+            if (it == index.end() || it->second < 0) continue;
+            members.push_back({&observations[it->second], &m.pose});
+            decoded |= !observations[it->second].recovered;
+        }
+        // Recovered corners are less precise, so they count only when nothing better is there.
+        if (decoded)
+            members.erase(std::remove_if(members.begin(), members.end(),
+                                         [](const Member& m) { return m.observation->recovered; }),
+                          members.end());
+        if (members.empty()) continue;
+
+        std::vector<cv::Point3d> object;
+        std::vector<cv::Point2d> normalized;
+        for (const Member& m : members)
+            for (int k = 0; k < 4; ++k) {
+                const Vec3 p = transform(*m.place, {corners[k].x, corners[k].y, corners[k].z});
+                object.emplace_back(p.x, p.y, p.z);
+                const Point2 n = camera.pixelToNormalized(m.observation->corners[k]);
+                normalized.emplace_back(n.x, n.y);
+            }
+
+        // Each pose of each marker is a starting point. Refined over all the corners, they end
+        // in the best fit, and for a body that is still ambiguous, also in the other one.
+        std::vector<Candidate> candidates;
+        for (const Member& m : members) {
+            const Pose toBody = inverse(*m.place);
+            const MarkerObservation& o = *m.observation;
+            if (auto c = refine(compose(o.pose, toBody), object, normalized, focalPx))
+                candidates.push_back(*c);
+            if (o.alternatePose)
+                if (auto c = refine(compose(*o.alternatePose, toBody), object, normalized, focalPx))
+                    candidates.push_back(*c);
+        }
+        if (candidates.empty()) continue;
+        std::sort(candidates.begin(), candidates.end(), byError);
+        Candidate best = candidates[0];
+        std::optional<Candidate> other;
+        for (const Candidate& c : candidates) {
+            const Vec3 &p = c.pose.position, &q = best.pose.position;
+            const bool same = angleBetween(c.pose.rotation, best.pose.rotation) < 1e-3 &&
+                              std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) < 1e-4;
+            if (!same) {
+                other = c;
+                break;
+            }
+        }
+
+        BodyObservation b;
+        b.id = body.id;
+        b.recovered = !decoded;
+        for (const Member& m : members) b.markerIds.push_back(m.observation->id);
+        std::sort(b.markerIds.begin(), b.markerIds.end());
+        if (other) {
+            b.ambiguous = other->errorPx <= std::max(config.ambiguityFloorPx,
+                                                     config.ambiguityRatio * best.errorPx);
+            const auto previous = bodyHistory.find(body.id);
+            if (b.ambiguous && previous != bodyHistory.end()) {
+                const Quaternion& last = previous->second.rotation;
+                if (angleBetween(other->pose.rotation, last) < angleBetween(best.pose.rotation, last))
+                    std::swap(best, *other);
+            }
+            b.alternatePose = other->pose;
+            b.alternateReprojectionErrorPx = other->errorPx;
+        }
+        b.pose = best.pose;
+        b.reprojectionErrorPx = best.errorPx;
+        bodyHistory[body.id] = {b.pose.rotation, frame};
+
+        // A body found unambiguously from several markers settles which way each faces.
+        if (!b.ambiguous && members.size() > 1)
+            for (const Member& m : members) {
+                MarkerObservation& o = *m.observation;
+                if (!o.ambiguous || !o.alternatePose) continue;
+                const Quaternion expected = compose(b.pose, *m.place).rotation;
+                if (angleBetween(o.alternatePose->rotation, expected) >=
+                    angleBetween(o.pose.rotation, expected))
+                    continue;
+                std::swap(o.pose, *o.alternatePose);
+                std::swap(o.reprojectionErrorPx, o.alternateReprojectionErrorPx);
+                if (const auto h = history.find(o.id); h != history.end())
+                    h->second.rotation = o.pose.rotation;
+            }
+        bodies.push_back(b);
+    }
+}
+
 std::vector<MarkerObservation> MarkerTracker::process(const ImageView& image,
                                                       const ICameraModel& camera) {
     const TrackerConfig& config = impl_->config;
-    auto& history = impl_->history;
 
     cv::Mat gray = wrap(image);
     if (gray.channels() == 3) {
@@ -329,11 +522,15 @@ std::vector<MarkerObservation> MarkerTracker::process(const ImageView& image,
     }
 
     ++impl_->frame;
-    for (auto it = history.begin(); it != history.end();) {
-        const std::uint64_t missed = impl_->frame - it->second.frame - 1;
-        it = missed > static_cast<std::uint64_t>(config.historyFrames) ? history.erase(it)
-                                                                       : std::next(it);
-    }
+    const auto forgetOld = [&](auto& history) {
+        for (auto it = history.begin(); it != history.end();) {
+            const std::uint64_t missed = impl_->frame - it->second.frame - 1;
+            it = missed > static_cast<std::uint64_t>(config.historyFrames) ? history.erase(it)
+                                                                           : std::next(it);
+        }
+    };
+    forgetOld(impl_->history);
+    forgetOld(impl_->bodyHistory);
 
     std::vector<std::vector<cv::Point2f>> corners, rejected;
     std::vector<int> ids;
@@ -348,6 +545,7 @@ std::vector<MarkerObservation> MarkerTracker::process(const ImageView& image,
             observations.push_back(*o);
     }
     if (config.recoveryFrames > 0) impl_->recover(ids, observations, camera);
+    impl_->solveBodies(observations, camera);
     return observations;
 }
 

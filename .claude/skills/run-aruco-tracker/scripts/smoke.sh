@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Drive the built apps end to end without a camera: print a marker, track it from an image
-# folder, check the pose row, and save an annotated frame to look at.
+# folder, check the pose row, and save an annotated frame to look at; then the same for a grid
+# of markers tracked as one body.
 #   bash smoke.sh [build-dir] [out-dir]   defaults: <repo>/build, <build-dir>/smoke
 set -euo pipefail
 
@@ -30,3 +31,16 @@ if ! grep -q '^0,0.0000,7,' "$out/poses.csv"; then
 fi
 echo "PASS: marker 7 tracked"
 echo "annotated frame: $out/annotated/frame_000000.png"
+
+# A 3x2 grid of markers 10 to 15 and its body file, tracked as body 4.
+mkdir -p "$out/grid" "$out/grid-annotated"
+"$bin/make_target" --grid=3x2 --id=10 --body-id=4 --size-mm=40 --out="$out/grid/grid.png" \
+  --body="$out/grid.yml"
+"$bin/track_demo" --images="$out/grid" --bodies="$out/grid.yml" --size-mm=40 --headless \
+  --save="$out/grid-annotated" 2> /dev/null | tr -d '\r' | tee "$out/grid.csv"
+if ! grep -q '^0,0.0000,4,.*,body$' "$out/grid.csv" || [ "$(grep -c ',marker$' "$out/grid.csv")" != 6 ]; then
+  echo "FAIL: the grid was not tracked as body 4 with 6 markers" >&2
+  exit 1
+fi
+echo "PASS: grid tracked as body 4"
+echo "annotated grid: $out/grid-annotated/frame_000000.png"

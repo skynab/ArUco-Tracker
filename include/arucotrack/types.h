@@ -58,7 +58,8 @@ struct MarkerObservation {
     double alternateReprojectionErrorPx = 0;
 
     /// True when the image alone cannot reliably separate `pose` from
-    /// `alternatePose`. The choice then relied on tracking history, if any.
+    /// `alternatePose`. The choice then relied on tracking history, if any, or for a marker on
+    /// a rigid body that was found unambiguously, on the body's pose.
     bool ambiguous = false;
 
     /// True when the marker could not be decoded in this frame, typically because of motion
@@ -69,6 +70,12 @@ struct MarkerObservation {
 
 Vec3 rotate(const Quaternion& q, const Vec3& v);
 Vec3 transform(const Pose& pose, const Vec3& pointInMarker);
+
+/// The transform that applies `inner`, then `outer`. For example, a marker's place on a body
+/// composed with the body's pose gives the marker's pose.
+Pose compose(const Pose& outer, const Pose& inner);
+/// The reverse transform.
+Pose inverse(const Pose& pose);
 
 /// Smallest rotation between two orientations, in radians.
 double angleBetween(const Quaternion& a, const Quaternion& b);

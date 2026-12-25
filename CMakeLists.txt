@@ -25,6 +25,7 @@ endfunction()
 
 # Core library: no camera or GUI code, and no OpenCV types in its headers.
 add_library(arucotrack STATIC
+  src/body_file.cpp
   src/camera_model.cpp
   src/dictionary.cpp
   src/tracker.cpp)

@@ -34,8 +34,9 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 15, and they take
-about 20 seconds:
+Then run the tests, which use ray-traced images and need no camera. There are 22, and with
+`-j 4` they take about 30 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
+ray-trace 36 frames each:
 
 ```bash
 ctest --test-dir build -C Release -j 4 --output-on-failure   # drop -C Release on macOS
@@ -76,6 +77,13 @@ Expected, not errors: the `warning: no --calib file` line (without a calibration
 assumes a 60 degree field of view, so distances are only rough), and `ambiguous` set to 1,
 because a single marker seen face-on fits two poses equally well.
 
+Then it prints a 3x2 grid of markers 10 to 15 with `make_target --grid`, which also writes the
+body file `build/smoke/grid.yml`, tracks the grid with `--bodies`, and requires six `marker` rows
+and a `body` row for body 4 (the CSV's last column, `kind`, tells them apart), as CI does too.
+In `build/smoke/grid-annotated/frame_000000.png` each marker has its own outline, axes and
+`(ambiguous)` label, and the body has longer arrows from the grid's centre, red to the right and
+green upwards, with `body 4, 6 markers` and no `(ambiguous)`: six markers spread out settle it.
+
 ## 3. The apps
 
 Executables are in `build/apps/Release/*.exe` on Windows and `build/apps/` on macOS. Every app
@@ -86,8 +94,8 @@ extension`.
 
 | App | What to run | Needs a person? |
 |---|---|---|
-| `make_target` | `--id=0 --size-mm=50 --out=marker.png`, or `--board --out=board.png` for the calibration board | No |
-| `track_demo` | `--images=<folder> --headless` for CSV; `--save=<existing folder>` for annotated frames; no `--images` for the webcam window | Only for the webcam |
+| `make_target` | `--id=0 --size-mm=50 --out=marker.png`; `--grid=3x2 --out=grid.png` for a grid and its body file `grid.yml`; `--board --out=board.png` for the calibration board | No |
+| `track_demo` | `--images=<folder> --headless` for CSV; `--bodies=grid.yml` to track a grid as one body; `--save=<existing folder>` for annotated frames; no `--images` for the webcam window | Only for the webcam |
 | `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc cancels | Yes: someone moves a printed board |
 | `benchmark` | `--frames=20` for a quick run (about 10 seconds); `--threads=1` for single-threaded times | No |
 
@@ -125,7 +133,8 @@ To check the camera without a window, stop after a number of frames:
 build/apps/Release/track_demo --headless --frames=90
 ```
 
-It prints one CSV row per marker per frame, with a `recovered` column last. Add
+It prints one CSV row per marker per frame, and with `--bodies` one per body after them; the
+last column, `kind`, says `marker` or `body`. Add
 `OPENCV_LOG_LEVEL=DEBUG` and count `grabbed frame` lines to prove frames arrive when no marker is
 in view. A camera that cannot be opened ends it with `error: cannot open camera 0`. Prefer
 `--frames` to `timeout`: `--exposure` and `--gain` change the camera itself, which `track_demo`

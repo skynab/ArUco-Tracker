@@ -162,6 +162,37 @@ void drawMarker(cv::Mat& image, const MarkerObservation& o, const StandardCamera
     }
 }
 
+// A body's axes, longer than its markers' and with arrowheads, and its pose below its origin.
+void drawBody(cv::Mat& image, const BodyObservation& b, const StandardCameraModel& camera,
+              double axisLength) {
+    if (b.pose.position.z <= 0) return;
+    const cv::Point origin = pixel(camera.project(b.pose.position));
+    const Vec3 tips[] = {{axisLength, 0, 0}, {0, axisLength, 0}, {0, 0, axisLength}};
+    const cv::Scalar colours[] = {{0, 0, 255}, {0, 255, 0}, {255, 0, 0}};
+    for (int axis = 0; axis < 3; ++axis) {
+        const Vec3 tip = transform(b.pose, tips[axis]);
+        if (tip.z > 0)
+            cv::arrowedLine(image, origin, pixel(camera.project(tip)), colours[axis], 4, cv::LINE_AA,
+                            0, 0.15);
+    }
+    cv::circle(image, origin, 6, {255, 255, 255}, cv::FILLED, cv::LINE_AA);
+
+    const Vec3& p = b.pose.position;
+    const Vec3 r = eulerDegrees(b.pose.rotation);
+    std::string title = cv::format("body %d, %zu marker%s", b.id, b.markerIds.size(),
+                                   b.markerIds.size() == 1 ? "" : "s");
+    if (b.recovered) title += " (recovered)";
+    if (b.ambiguous) title += " (ambiguous)";
+    const std::string lines[] = {
+        title, cv::format("pos %.1f %.1f %.1f mm", p.x * 1000, p.y * 1000, p.z * 1000),
+        cv::format("rot %.1f %.1f %.1f deg", r.x, r.y, r.z)};
+    cv::Point at = origin + cv::Point(12, 28);
+    for (const std::string& line : lines) {
+        label(image, line, at, 0.6, {255, 255, 160});
+        at.y += 22;
+    }
+}
+
 // Darkens a rectangle so that text on it stays readable.
 void panel(cv::Mat& image, cv::Rect area) {
     area &= cv::Rect(0, 0, image.cols, image.rows);
@@ -183,6 +214,7 @@ int main(int argc, char** argv) try {
         argc, argv,
         std::string("{help h | | show this help }") + app::kSourceKeys + app::dictionaryKey() +
             "{calib            |          | calibration file from the calibrate app }"
+            "{bodies           |          | body file, as make_target --grid writes: tracks its markers as one object }"
             "{size-mm          | 50       | measured marker side length }"
             "{refine           | subpixel | corner refinement: none, subpixel, contour or apriltag }"
             "{threshold-window | 23       | largest adaptive-threshold window in pixels; larger finds more blurred markers but is slower }"
@@ -221,6 +253,7 @@ int main(int argc, char** argv) try {
 
     TrackerConfig config;
     config.markerSizeMeters = args.get<double>("size-mm") / 1000;
+    if (args.has("bodies")) config.bodies = loadBodies(args.get<std::string>("bodies"));
     const auto makeConfig = [&] {
         TrackerConfig c = config;
         c.dictionary = *parseDictionary(controls.dictionaries[controls.dictionary]);
@@ -252,7 +285,8 @@ int main(int argc, char** argv) try {
         std::fprintf(stderr, "warning: no --calib file; distances are only rough estimates\n");
 
     if (headless)
-        std::printf("frame,time_s,id,x_m,y_m,z_m,qw,qx,qy,qz,reprojection_px,ambiguous,recovered\n");
+        std::printf(
+            "frame,time_s,id,x_m,y_m,z_m,qw,qx,qy,qz,reprojection_px,ambiguous,recovered,kind\n");
 
     std::signal(SIGINT, requestStop);
     std::signal(SIGTERM, requestStop);
@@ -325,14 +359,19 @@ int main(int argc, char** argv) try {
         }
 
         if (headless && fresh) {
-            for (const auto& o : observations) {
-                const Vec3& p = o.pose.position;
-                const Quaternion& q = o.pose.rotation;
-                std::printf("%llu,%.4f,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.3f,%d,%d\n",
+            const auto row = [&](int id, const Pose& pose, double errorPx, bool ambiguous,
+                                 bool recovered, const char* kind) {
+                const Vec3& p = pose.position;
+                const Quaternion& q = pose.rotation;
+                std::printf("%llu,%.4f,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.3f,%d,%d,%s\n",
                             static_cast<unsigned long long>(frame.index), frame.timestampSeconds,
-                            o.id, p.x, p.y, p.z, q.w, q.x, q.y, q.z, o.reprojectionErrorPx,
-                            o.ambiguous ? 1 : 0, o.recovered ? 1 : 0);
-            }
+                            id, p.x, p.y, p.z, q.w, q.x, q.y, q.z, errorPx, ambiguous ? 1 : 0,
+                            recovered ? 1 : 0, kind);
+            };
+            for (const auto& o : observations)
+                row(o.id, o.pose, o.reprojectionErrorPx, o.ambiguous, o.recovered, "marker");
+            for (const auto& b : tracker.bodyObservations())
+                row(b.id, b.pose, b.reprojectionErrorPx, b.ambiguous, b.recovered, "body");
             std::fflush(stdout);
         }
         if (headless && !save) continue;
@@ -355,6 +394,8 @@ int main(int argc, char** argv) try {
             drawMarker(annotated, o, *camera, config.markerSizeMeters, speed);
             recovered += o.recovered;
         }
+        for (const auto& b : tracker.bodyObservations())
+            drawBody(annotated, b, *camera, 1.5 * config.markerSizeMeters);
         const std::string& markerType = controls.dictionaries[controls.dictionary];
 
         if (save && fresh) {
@@ -396,6 +437,10 @@ int main(int argc, char** argv) try {
             {"camera", cv::format("%.1f fps, brightness %.0f of 255", fps, brightness), ""},
             {"detection", cv::format("%.1f ms per frame", detectionMs), ""},
             {"found", cv::format("%zu, %d recovered", observations.size(), recovered), ""},
+            {"bodies", config.bodies.empty()
+                           ? std::string("none; see --bodies")
+                           : cv::format("%zu of %zu found", tracker.bodyObservations().size(),
+                                        config.bodies.size()), ""},
             {"undecoded", cv::format("%zu outlines%s", tracker.rejectedCandidates().size(),
                                      controls.showRejected ? ", shown" : ""), "c"},
         };
