@@ -5,11 +5,13 @@ arucotrack_target_defaults(public_headers_test)
 add_test(NAME public_headers COMMAND public_headers_test)
 
 add_executable(tracker_test tracker_test.cpp)
-# sources/webcam for read_retry.h, which needs no camera or library.
+# sources/webcam for read_retry.h and apps for calibration.h, which need no camera or window.
 target_include_directories(tracker_test PRIVATE
-  ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/sources/webcam ${OpenCV_INCLUDE_DIRS})
+  ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/sources/webcam ${PROJECT_SOURCE_DIR}/apps
+  ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(tracker_test PRIVATE
-  arucotrack::arucotrack arucotrack_optitrack opencv_core opencv_imgproc opencv_objdetect)
+  arucotrack::arucotrack arucotrack_optitrack
+  opencv_core opencv_imgproc opencv_calib3d opencv_objdetect)
 arucotrack_target_defaults(tracker_test)
 # One CTest entry each, so `ctest -j` runs them side by side.
 foreach(name
@@ -18,6 +20,6 @@ foreach(name
     calibration_files invalid_input all_dictionaries recovers_blurred_markers
     webcam_read_retry flat_body_poses book_body_poses flat_body_ambiguity book_body_ambiguity
     body_from_some_markers body_ignores_outliers body_through_blur body_config_and_files
-    smoothing_reduces_jitter smoothing_follows_motion pose_smoother)
+    smoothing_reduces_jitter smoothing_follows_motion pose_smoother calibration_finds_lens)
   add_test(NAME ${name} COMMAND tracker_test ${name})
 endforeach()

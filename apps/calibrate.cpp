@@ -1,7 +1,6 @@
 // Calibrates a camera from views of the ChArUco board written by `make_target --board`.
 
 #include <cstdio>
-#include <opencv2/calib3d.hpp>
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
 
@@ -9,9 +8,9 @@
 #include "arucotrack/camera_model.h"
 
 namespace {
-constexpr int kMinCorners = 8;
-constexpr std::size_t kMinViews = 8;
 constexpr std::size_t kGoodViews = 15;
+// With less of the image covered, the distortion near its edges is poorly known.
+constexpr double kGoodCoverage = 0.75;
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -20,7 +19,9 @@ int main(int argc, char** argv) try {
                                    "{square-mm | 35         | measured board square side }"
                                    "{out       | camera.yml | calibration file to write }");
     args.about("Calibrate a camera. Space captures a view, Enter finishes, Esc cancels.\n"
-               "With --images, every image is used and no window opens.");
+               "The window shades in green the parts of the image the captured views cover;\n"
+               "fill the rest, edges and corners included. With --images, every image is used\n"
+               "and no window opens.");
     if (args.has("help")) {
         args.printMessage();
         return 0;
@@ -32,10 +33,8 @@ int main(int argc, char** argv) try {
     app::checkArgs(args);
     if (squareMm <= 0) throw std::runtime_error("the square size must be positive");
 
-    const cv::aruco::CharucoBoard board = app::makeBoard(squareMm / 1000);
-    const cv::aruco::CharucoDetector detector(board);
-    std::vector<std::vector<cv::Point3f>> objectPoints;
-    std::vector<std::vector<cv::Point2f>> imagePoints;
+    const cv::aruco::CharucoDetector detector(app::makeBoard(squareMm / 1000));
+    std::vector<app::CalibrationView> views;
     cv::Size size;
 
     arucotrack::Frame frame;
@@ -49,13 +48,7 @@ int main(int argc, char** argv) try {
         const cv::Mat image = app::toMat(frame.image);
         if (size.empty()) size = image.size();
         if (size != image.size()) throw std::runtime_error("the image size changed");
-
-        cv::Mat corners, ids;
-        detector.detectBoard(image, corners, ids);
-        std::vector<cv::Point3f> object;
-        std::vector<cv::Point2f> points;
-        if (ids.total() >= kMinCorners) board.matchImagePoints(corners, ids, object, points);
-        const bool usable = object.size() >= kMinCorners;
+        const app::BoardDetection board = app::detectBoard(detector, image);
 
         bool capture = !interactive;
         if (interactive) {
@@ -64,57 +57,62 @@ int main(int argc, char** argv) try {
                 cv::cvtColor(image, preview, cv::COLOR_GRAY2BGR);
             else
                 preview = image.clone();
-            if (ids.total() > 0) cv::aruco::drawDetectedCornersCharuco(preview, corners, ids);
-            const std::string status = std::to_string(objectPoints.size()) + "/" +
-                                       std::to_string(kGoodViews) +
-                                       (usable ? " views - Space: capture" : " views - show the board") +
-                                       ", Enter: finish";
-            cv::putText(preview, status, {20, 40}, cv::FONT_HERSHEY_SIMPLEX, 0.9,
-                        usable ? cv::Scalar(0, 200, 0) : cv::Scalar(0, 0, 255), 2);
+            // Green where captured corners already are, so that what is missing stands out.
+            for (const cv::Rect& cell : app::coveredCells(views, size)) {
+                cv::Mat area = preview(cell);
+                cv::addWeighted(area, 0.65, cv::Mat(area.size(), area.type(), cv::Scalar(0, 180, 0)),
+                                0.35, 0, area);
+            }
+            if (board.ids.total() > 0)
+                cv::aruco::drawDetectedCornersCharuco(preview, board.corners, board.ids);
+            const std::string status =
+                cv::format("%zu/%zu views, %.0f%% covered - ", views.size(), kGoodViews,
+                           100 * app::coverage(views, size)) +
+                (board.usable ? "Space: capture" : "show the board") + ", Enter: finish";
+            cv::putText(preview, status, {20, 40}, cv::FONT_HERSHEY_SIMPLEX, 0.8, {0, 0, 0}, 5);
+            cv::putText(preview, status, {20, 40}, cv::FONT_HERSHEY_SIMPLEX, 0.8,
+                        board.usable ? cv::Scalar(0, 220, 0) : cv::Scalar(0, 0, 255), 2);
             cv::imshow("calibrate", preview);
             const int key = cv::waitKey(1);
             if (key == 27) return 1;
             capture = key == ' ';
             done = key == 13 || key == 10;
         }
-        if (capture && usable) {
-            objectPoints.push_back(object);
-            imagePoints.push_back(points);
-            std::printf("view %zu: %zu corners\n", objectPoints.size(), object.size());
+        if (capture && board.usable) {
+            views.push_back(board.view);
+            std::printf("view %zu: %zu corners\n", views.size(), board.view.object.size());
         } else if (capture) {
             std::printf("frame %llu skipped: too little of the board is visible\n",
                         static_cast<unsigned long long>(frame.index));
         }
     }
-    if (objectPoints.size() < kMinViews)
-        throw std::runtime_error("only " + std::to_string(objectPoints.size()) +
-                                 " usable views; at least " + std::to_string(kMinViews) +
-                                 " are needed");
 
-    cv::Mat matrix, distortion;
-    std::vector<cv::Mat> rvecs, tvecs;
-    // k3 is poorly constrained by a handful of views, so leave it at zero.
-    const double rms = cv::calibrateCamera(objectPoints, imagePoints, size, matrix, distortion,
-                                           rvecs, tvecs, cv::CALIB_FIX_K3);
-    distortion = distortion.reshape(1, 1);
-    arucotrack::StandardIntrinsics i;
-    i.width = size.width;
-    i.height = size.height;
-    i.fx = matrix.at<double>(0, 0);
-    i.fy = matrix.at<double>(1, 1);
-    i.cx = matrix.at<double>(0, 2);
-    i.cy = matrix.at<double>(1, 2);
-    i.k1 = distortion.at<double>(0);
-    i.k2 = distortion.at<double>(1);
-    i.p1 = distortion.at<double>(2);
-    i.p2 = distortion.at<double>(3);
-    i.rmsErrorPx = rms;
+    const app::CalibrationResult result = app::calibrateViews(views, size);
+    const arucotrack::StandardIntrinsics& i = result.intrinsics;
     arucotrack::saveIntrinsics(out, i);
 
-    std::printf("fx %.1f  fy %.1f  cx %.1f  cy %.1f  k1 %.4f  k2 %.4f\n", i.fx, i.fy, i.cx, i.cy,
+    std::printf("fx %.1f +- %.1f  fy %.1f +- %.1f  cx %.1f +- %.1f  cy %.1f +- %.1f  k1 %.4f  k2 %.4f\n",
+                i.fx, result.fxStd, i.fy, result.fyStd, i.cx, result.cxStd, i.cy, result.cyStd,
                 i.k1, i.k2);
-    std::printf("RMS error %.3f px over %zu views. Wrote %s\n", rms, objectPoints.size(), out.c_str());
-    if (rms > 0.5)
+    std::vector<app::CalibrationView> kept;
+    std::string dropped;
+    for (std::size_t v = 0; v < views.size(); ++v) {
+        if (std::find(result.dropped.begin(), result.dropped.end(), v) == result.dropped.end())
+            kept.push_back(views[v]);
+        else
+            dropped += cv::format("%s%zu (%.2f px)", dropped.empty() ? "" : ", ", v + 1,
+                                  result.viewErrorsPx[v]);
+    }
+    if (!dropped.empty())
+        std::printf("Left out views that fit far worse than the rest, perhaps blurred: %s\n",
+                    dropped.c_str());
+    std::printf("RMS error %.3f px over %zu views. Wrote %s\n", i.rmsErrorPx, kept.size(), out.c_str());
+    const double covered = app::coverage(kept, size);
+    std::printf("The views' corners reach %.0f%% of the image.\n", 100 * covered);
+    if (covered < kGoodCoverage)
+        std::printf("Add views with the board near the edges and corners of the image, where the "
+                    "distortion is otherwise poorly known.\n");
+    if (i.rmsErrorPx > 0.5)
         std::printf("The error is high. Retry with a flat board, sharper images and varied tilts.\n");
     return 0;
 } catch (const std::exception& e) {

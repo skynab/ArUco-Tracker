@@ -3,11 +3,11 @@
 #include <memory>
 #include <opencv2/core.hpp>
 #include <opencv2/core/utility.hpp>
-#include <opencv2/objdetect/charuco_detector.hpp>
 #include <stdexcept>
 #include <string>
 
 #include "arucotrack/tracker.h"
+#include "calibration.h"
 #include "image_folder_source.h"
 #include "webcam_source.h"
 
@@ -61,16 +61,6 @@ inline void checkArgs(const cv::CommandLineParser& args) {
 inline cv::Mat toMat(const arucotrack::ImageView& v) {
     const int type = v.format == arucotrack::PixelFormat::Bgr8 ? CV_8UC3 : CV_8UC1;
     return cv::Mat(v.height, v.width, type, const_cast<std::uint8_t*>(v.data), v.strideBytes);
-}
-
-// The calibration board, shared by make_target and calibrate.
-constexpr int kBoardColumns = 7, kBoardRows = 5;
-constexpr double kMarkerToSquare = 0.75;
-
-inline cv::aruco::CharucoBoard makeBoard(double squareMeters) {
-    return cv::aruco::CharucoBoard({kBoardColumns, kBoardRows}, static_cast<float>(squareMeters),
-                                   static_cast<float>(squareMeters * kMarkerToSquare),
-                                   cv::aruco::getPredefinedDictionary(cv::aruco::DICT_5X5_100));
 }
 
 }  // namespace app

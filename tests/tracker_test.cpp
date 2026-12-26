@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "calibration.h"
 #include "dictionary.h"
 #include "optitrack_camera_model.h"
 #include "read_retry.h"
@@ -1023,6 +1024,163 @@ void poseSmoother() {
     CHECK(samePose(markers[0].pose, a) && samePose(markers[1].pose, b) && samePose(bodies[0].pose, b));
 }
 
+// Views of the printed calibration board through a lens: each pixel looks along its ray, through
+// the lens's distortion, to where it meets the paper. A pose places the paper (X right and Y down
+// along the print, in metres, from its top-left corner) in the camera's frame.
+std::vector<cv::Mat> boardViews(const StandardIntrinsics& lens, const std::vector<Pose>& poses,
+                                double square) {
+    constexpr int kPxPerSquare = 100;
+    cv::Mat paper;
+    app::makeBoard(square).generateImage(
+        {kPxPerSquare * app::kBoardColumns, kPxPerSquare * app::kBoardRows}, paper, 0, 1);
+    std::vector<cv::Point2d> pixels, rays;
+    for (int v = 0; v < kHeight; ++v)
+        for (int u = 0; u < kWidth; ++u) pixels.emplace_back(u, v);
+    const cv::Matx33d camera(lens.fx, 0, lens.cx, 0, lens.fy, lens.cy, 0, 0, 1);
+    const cv::Vec<double, 5> distortion(lens.k1, lens.k2, lens.p1, lens.p2, lens.k3);
+    cv::undistortPoints(pixels, rays, camera, distortion, cv::noArray(), cv::noArray(),
+                        {cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 50, 1e-9});
+    const double scale = kPxPerSquare / square;  // paper pixels per metre
+    std::vector<cv::Mat> views;
+    for (const Pose& pose : poses) {
+        const Vec3 x = rotate(pose.rotation, {1, 0, 0}), y = rotate(pose.rotation, {0, 1, 0});
+        const Vec3& t = pose.position;
+        // Paper to normalised image coordinates, then back to paper pixels (centres at integers).
+        const cv::Matx33d toImage(x.x, y.x, t.x, x.y, y.y, t.y, x.z, y.z, t.z);
+        const cv::Matx33d toPaper = cv::Matx33d(scale, 0, -0.5, 0, scale, -0.5, 0, 0, 1) * toImage.inv();
+        std::vector<cv::Point2d> onPaper;
+        cv::perspectiveTransform(rays, onPaper, toPaper);
+        cv::Mat mapX(kHeight, kWidth, CV_32F), mapY(kHeight, kWidth, CV_32F);
+        for (int k = 0; k < kHeight * kWidth; ++k) {
+            mapX.at<float>(k) = static_cast<float>(onPaper[k].x);
+            mapY.at<float>(k) = static_cast<float>(onPaper[k].y);
+        }
+        cv::Mat view;
+        cv::remap(paper, view, mapX, mapY, cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar(120));
+        cv::GaussianBlur(view, view, {3, 3}, 0.6);
+        views.push_back(view);
+    }
+    return views;
+}
+
+// Calibrating from ray-traced views of the board finds the lens they were made with. Views that
+// reach the edges and corners of the image pin the distortion down better than views in the
+// middle only, though not in every set of views, so this compares four sets. A view whose corners
+// are off is left out.
+void calibrationFindsLens() {
+    const StandardIntrinsics lens = intrinsics(true);
+    const double square = 0.035, width = square * app::kBoardColumns, height = square * app::kBoardRows;
+    const cv::aruco::CharucoDetector detector(app::makeBoard(square));
+    const cv::Size size(kWidth, kHeight);
+    const auto viewsOf = [&](const std::vector<Pose>& poses, const StandardIntrinsics& through) {
+        std::vector<app::CalibrationView> views;
+        for (const cv::Mat& image : boardViews(through, poses, square)) {
+            const auto d = app::detectBoard(detector, image);
+            if (d.usable) views.push_back(d.view);
+        }
+        return views;
+    };
+    const auto report = [&](const char* name, const std::vector<app::CalibrationView>& v,
+                            const app::CalibrationResult& r) {
+        const StandardIntrinsics& i = r.intrinsics;
+        std::printf("    %s, %zu views covering %.0f%%: fx %.1f +- %.1f, fy %.1f, cx %.1f, cy %.1f, "
+                    "k1 %.3f, k2 %.3f; RMS %.3f px\n",
+                    name, v.size(), 100 * app::coverage(v, size), i.fx, r.fxStd, i.fy, i.cx, i.cy,
+                    i.k1, i.k2, i.rmsErrorPx);
+    };
+    std::printf("  true lens: fx %.0f, fy %.0f, cx %.0f, cy %.0f, k1 %.3f, k2 %.3f\n", lens.fx,
+                lens.fy, lens.cx, lens.cy, lens.k1, lens.k2);
+
+    double centredK2Error = 0, fullK2Error = 0;
+    std::vector<app::CalibrationView> views, first, odd;
+    for (int seed = 1; seed <= 4; ++seed) {
+        cv::RNG rng(seed);
+        // The board's centre at a place in the camera's frame, tilted at random. One draw at a
+        // time: the order in which a call's arguments are evaluated is unspecified.
+        const auto pose = [&](double x, double y, double z) {
+            const double yaw = rng.uniform(-40.0, 40.0), pitch = rng.uniform(-40.0, 40.0);
+            const Quaternion q = multiply(axisAngle({0, 1, 0}, yaw),
+                                          multiply(axisAngle({1, 0, 0}, pitch),
+                                                   axisAngle({0, 0, 1}, rng.uniform(-25.0, 25.0))));
+            const Vec3 half = rotate(q, {width / 2, height / 2, 0});
+            return Pose{{x - half.x, y - half.y, z - half.z}, q};
+        };
+        std::vector<Pose> middle, edges;
+        for (int v = 0; v < 20; ++v) {
+            const double x = rng.uniform(-0.12, 0.12), y = rng.uniform(-0.07, 0.07);
+            middle.push_back(pose(x, y, rng.uniform(0.45, 0.7)));
+        }
+        for (const auto& [x, y] : {std::pair{-0.21, -0.12}, {0.21, -0.12}, {-0.21, 0.12}, {0.21, 0.12},
+                                   {-0.24, 0.0}, {0.24, 0.0}, {0.0, -0.14}, {0.0, 0.14}})
+            edges.push_back(pose(x, y, rng.uniform(0.45, 0.6)));
+        const auto centred = viewsOf(middle, lens);
+        views = centred;
+        for (const auto& v : viewsOf(edges, lens)) views.push_back(v);
+        if (seed == 1) {
+            // One more view, through a lens with other distortion.
+            StandardIntrinsics other = lens;
+            other.k1 = 0.05;
+            other.k2 = 0;
+            first = views;
+            odd = viewsOf({pose(0.15, 0.08, 0.5)}, other);
+        }
+
+        std::printf("  views %d:\n", seed);
+        const auto partial = app::calibrateViews(centred, size);
+        report("middle only", centred, partial);
+        const auto result = app::calibrateViews(views, size);
+        report("with edges ", views, result);
+        centredK2Error += std::abs(partial.intrinsics.k2 - lens.k2) / 4;
+        fullK2Error += std::abs(result.intrinsics.k2 - lens.k2) / 4;
+        const StandardIntrinsics& i = result.intrinsics;
+        CHECK(centred.size() >= 16 && views.size() >= centred.size() + 6);
+        CHECK(app::coverage(centred, size) < 0.6);
+        CHECK(app::coverage(views, size) > 0.85);
+        CHECK(result.dropped.empty());
+        CHECK(std::abs(i.fx - lens.fx) < 0.006 * lens.fx && std::abs(i.fy - lens.fy) < 0.006 * lens.fy);
+        CHECK(std::abs(i.cx - lens.cx) < 4 && std::abs(i.cy - lens.cy) < 4);
+        CHECK(std::abs(i.k1 - lens.k1) < 0.01 && std::abs(i.k2 - lens.k2) < 0.02);
+        CHECK(i.rmsErrorPx < 0.3);
+        CHECK(result.fxStd > 0 && result.fxStd < 5);
+    }
+    std::printf("  mean k2 error: %.4f from the middle only, %.4f with edges\n", centredK2Error,
+                fullK2Error);
+    CHECK(fullK2Error < 0.5 * centredK2Error);
+
+    // One bad view: half its corners off, as a blurred capture's might be, or seen through
+    // another lens. Only that view goes, however much it skews the first fit, and with it the
+    // other views' errors.
+    CHECK(odd.size() == 1);
+    std::vector<std::pair<std::vector<app::CalibrationView>, std::size_t>> cases;
+    for (const cv::Point2f offset : {cv::Point2f(3, -2), cv::Point2f(8, -6)}) {
+        auto spoiled = views;
+        for (std::size_t k = 0; k < spoiled[3].image.size(); k += 2) spoiled[3].image[k] += offset;
+        cases.emplace_back(spoiled, 3);
+    }
+    cases.emplace_back(first, first.size());
+    cases.back().first.insert(cases.back().first.end(), odd.begin(), odd.end());
+    for (const auto& [spoiled, bad] : cases) {
+        const auto cleaned = app::calibrateViews(spoiled, size);
+        const auto trusting = app::calibrateViews(spoiled, size, false);
+        std::printf("  view %zu bad (%.2f px): views", bad, trusting.viewErrorsPx[bad]);
+        for (const std::size_t v : cleaned.dropped) std::printf(" %zu", v);
+        std::printf(" left out; RMS %.3f px, or %.3f px kept; fx %.1f, or %.1f kept; coverage %.0f%%\n",
+                    cleaned.intrinsics.rmsErrorPx, trusting.intrinsics.rmsErrorPx,
+                    cleaned.intrinsics.fx, trusting.intrinsics.fx,
+                    100 * app::coverage(spoiled, size));
+        CHECK((cleaned.dropped == std::vector<std::size_t>{bad}));
+        CHECK(cleaned.intrinsics.rmsErrorPx < trusting.intrinsics.rmsErrorPx);
+        CHECK(std::abs(cleaned.intrinsics.fx - lens.fx) < 0.006 * lens.fx);
+    }
+
+    app::CalibrationView small;  // corners in a patch in the middle of the image
+    for (int k = 0; k < 20; ++k) small.image.emplace_back(560.0f + 8 * k, 300.0f + 5 * k);
+    CHECK(app::coverage({small}, size) < 0.15);
+    CHECK(throws<std::runtime_error>([&] {
+        app::calibrateViews(std::vector<app::CalibrationView>(views.begin(), views.begin() + 5), size);
+    }));
+}
+
 // The webcam waits out failed reads for its retry time, counted from the first failure since
 // the last good read, so a long pause between reads does not count. A limit of 0 ends at once.
 void webcamReadRetry() {
@@ -1074,6 +1232,7 @@ int main(int argc, char** argv) {
         {"smoothing_reduces_jitter", smoothingReducesJitter},
         {"smoothing_follows_motion", smoothingFollowsMotion},
         {"pose_smoother", poseSmoother},
+        {"calibration_finds_lens", calibrationFindsLens},
     };
     int ran = 0;
     for (const auto& [name, test] : tests) {

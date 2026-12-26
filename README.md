@@ -36,11 +36,18 @@ cmake -S . -B build-vcpkg -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsyste
    ```
 
 2. Calibrate. Keep the board flat, and capture 15 or more views at varied tilts that cover the
-   whole image, including its corners. Space captures, Enter finishes.
+   whole image, including its corners: the window shades in green the parts the views already
+   cover. Space captures, Enter finishes.
 
    ```bash
    ./build/apps/calibrate --square-mm=35 --out=camera.yml
    ```
+
+   It prints the focal lengths and image centre with their standard deviations, leaves out views
+   that fit far worse than the rest (perhaps blurred) one at a time, and warns when the views'
+   corners reach less than 75% of the image. In synthetic tests, views reaching the image's edges
+   and corners found the distortion coefficient k2 to within 2% on average, and views in its
+   middle only to within 32%.
 
 3. Track.
 
