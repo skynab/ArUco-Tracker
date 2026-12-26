@@ -248,6 +248,16 @@ constexpr std::uint64_t kMaxRecoveryGap = 3;
 // A body's marker always fits within this RMS error, however small it looks.
 constexpr double kOutlierFloorPx = 2;
 
+// With TrackerConfig::minMarkerSidePx, the smallest marker wanted is shrunk to this side. ArUco3
+// needs it shrunk to at least kCanonicalSidePx (OpenCV's minSideLengthCanonicalImg) and misses
+// some at exactly that, so this leaves a margin.
+constexpr double kShrunkSidePx = 40;
+constexpr int kCanonicalSidePx = 32;
+// ArUco3 refines corners from pyramid level round(log2(1 / shrink)), and from level 0, at a
+// shrink above 1/sqrt(2), its corners were 1.3 to 2.2 px off at every marker size tried (48 to
+// 256 px, in OpenCV 4.14). From 0.7 down they were as accurate as at full size.
+constexpr double kMaxShrink = 0.69;
+
 }  // namespace
 
 struct MarkerTracker::Impl {
@@ -267,6 +277,8 @@ struct MarkerTracker::Impl {
 
     TrackerConfig config;
     cv::aruco::ArucoDetector detector;
+    int detectorLongestSide = -1;  ///< Image size the detector's shrinking was set for.
+    float shrink = 1;              ///< How much ArUco3 shrinks images of that size.
     std::unordered_map<int, History> history;
     std::unordered_map<int, BodyHistory> bodyHistory;
     std::vector<Quad> rejected;
@@ -289,6 +301,8 @@ MarkerTracker::MarkerTracker(const TrackerConfig& config) : impl_(std::make_uniq
         throw std::invalid_argument("the largest threshold window must be at least 3 pixels");
     if (config.recoveryFrames < 0)
         throw std::invalid_argument("recovery frames cannot be negative");
+    if (!std::isfinite(config.minMarkerSidePx) || config.minMarkerSidePx < 0)
+        throw std::invalid_argument("the smallest marker side cannot be negative");
     if (!(config.bodyOutlierFraction > 0))
         throw std::invalid_argument("the body outlier fraction must be positive");
     cv::aruco::DetectorParameters parameters;
@@ -658,9 +672,39 @@ std::vector<MarkerObservation> MarkerTracker::process(const ImageView& image,
     forgetOld(impl_->history);
     forgetOld(impl_->bodyHistory);
 
+    // ArUco3's shrinking is a share of the image's longest side, so it changes with the size.
+    const int longestSide = std::max(gray.cols, gray.rows);
+    if (config.minMarkerSidePx > 0 && longestSide != impl_->detectorLongestSide) {
+        const double shrink = kShrunkSidePx / config.minMarkerSidePx;
+        cv::aruco::DetectorParameters parameters = impl_->detector.getDetectorParameters();
+        parameters.useAruco3Detection = shrink <= kMaxShrink;
+        parameters.minSideLengthCanonicalImg = kCanonicalSidePx;
+        // OpenCV shrinks by minSideLengthCanonicalImg / (minSideLengthCanonicalImg +
+        // longestSide * minMarkerLengthRatioOriginalImg).
+        parameters.minMarkerLengthRatioOriginalImg = static_cast<float>(
+            parameters.useAruco3Detection ? kCanonicalSidePx * (1 / shrink - 1) / longestSide : 0);
+        impl_->detector.setDetectorParameters(parameters);
+        impl_->detectorLongestSide = longestSide;
+        // The same sum as OpenCV's, in float.
+        impl_->shrink = parameters.useAruco3Detection
+                            ? static_cast<float>(parameters.minSideLengthCanonicalImg) /
+                                  (static_cast<float>(parameters.minSideLengthCanonicalImg) +
+                                   static_cast<float>(longestSide) *
+                                       parameters.minMarkerLengthRatioOriginalImg)
+                            : 1.f;
+    }
+
     std::vector<std::vector<cv::Point2f>> corners, rejected;
     std::vector<int> ids;
     impl_->detector.detectMarkers(gray, corners, ids, rejected);
+    // ArUco3 gives the outlines it could not decode in the shrunk image's pixels, so scale them
+    // back; recovery needs them where the markers are.
+    if (config.minMarkerSidePx > 0 && impl_->shrink != 1.f) {
+        const double sx = static_cast<double>(gray.cols) / cvRound(impl_->shrink * gray.cols);
+        const double sy = static_cast<double>(gray.rows) / cvRound(impl_->shrink * gray.rows);
+        for (auto& quad : rejected)
+            for (auto& p : quad) p = {float((p.x + 0.5) * sx - 0.5), float((p.y + 0.5) * sy - 0.5)};
+    }
     impl_->rejected.clear();
     for (const auto& quad : rejected) impl_->rejected.push_back(toQuad(quad));
 

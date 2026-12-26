@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 31, and with
+Then run the tests, which use ray-traced images and need no camera. There are 32, and with
 `-j 4` they take 30 to 45 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
 ray-trace 36 frames each:
 
@@ -113,9 +113,9 @@ extension`.
 | App | What to run | Needs a person? |
 |---|---|---|
 | `make_target` | `--id=0 --size-mm=50 --out=marker.png`; `--grid=3x2 --out=grid.png` for a grid and its body file `grid.yml`; `--board --out=board.png` for the calibration board | No |
-| `track_demo` | `--images=<folder> --headless` for CSV; `--bodies=grid.yml` to track a grid as one body; `--smooth` to filter poses over time; `--mcal=<file>` (with `--mcal-camera=<serial>` if it has several) for images from an OptiTrack camera; `--save=<existing folder>` for annotated frames; no `--images` for the webcam window | Only for the webcam |
+| `track_demo` | `--images=<folder> --headless` for CSV; `--bodies=grid.yml` to track a grid as one body; `--smooth` to filter poses over time; `--mcal=<file>` (with `--mcal-camera=<serial>` if it has several) for images from an OptiTrack camera; `--save=<existing folder>` for annotated frames; `--min-side=<px>` to look only for markers at least that size, about twice as fast; no `--images` for the webcam window | Only for the webcam |
 | `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc cancels; `--images=<folder>` uses every image with no window and prints the ± of each value, the views it left out and the share of the image covered | Yes for the webcam: someone moves a printed board |
-| `benchmark` | `--frames=20` for a quick run (about 10 seconds); `--threads=1` for single-threaded times | No |
+| `benchmark` | `--frames=20` for a quick run (about 10 seconds); `--threads=1` for single-threaded times; `--min-side=64` for times with `TrackerConfig::minMarkerSidePx` (its markers are 90 px) | No |
 
 `make_target` and `track_demo` take `--dict=<type>` for the marker type: 22 types, from `4x4_50`
 to `7x7_1000`, plus `aruco_original`, `aruco_mip_36h12` and four AprilTag families. `--help` and
@@ -200,6 +200,11 @@ camera's, or `track_demo` stops with an error naming both sizes.
   margin for the marker. It accepts outlines up to 1.3 times the marker's size to prevent this;
   check `minMarkerDistanceRate` in `src/tracker.cpp` is still 0.05, or OpenCV merges the two
   outlines and reports only the margin's.
+- **`smallest_marker_side` fails after an OpenCV upgrade:** `minMarkerSidePx` relies on how
+  OpenCV 4.14's ArUco3 mode behaves: corners are wrong when it shrinks the image to more than
+  1/sqrt(2) of its size, and the outlines it could not decode come back in the shrunk image's
+  pixels, which `process()` in `src/tracker.cpp` scales back. If OpenCV now scales them itself,
+  recovery with the setting on finds nothing; remove the scaling.
 - **macOS:** the steps come from the README and have not been run by this skill. Install with
   `brew install cmake ninja opencv`. Builds against Homebrew's OpenCV are for development only,
   because it links a GPL FFmpeg. On first webcam use macOS asks for camera access for the app

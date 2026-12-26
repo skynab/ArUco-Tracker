@@ -568,6 +568,80 @@ void recoversBlurredMarkers() {
     CHECK(merged.worstErrorM < 0.05);
 }
 
+// With minMarkerSidePx, markers at least that size are found as accurately as without it, in a
+// shrunk image, and recovery still follows them through blur: ArUco3 gives the outlines it could
+// not decode in the shrunk image's pixels, which the tracker scales back. Below 58 px the setting
+// changes nothing.
+void smallestMarkerSide() {
+    const StandardCameraModel camera(intrinsics(false));
+    struct Case {
+        Pose truth;
+        std::vector<double> sides;
+    };
+    const Case cases[] = {
+        {makePose({0, 0, 0.4}, 30, 0, 0), {50, 60, 80}},             // 125 by 108 px
+        {makePose({0.05, -0.03, 0.5}, -35, 20, 45), {50, 60, 80}},   // about 100 by 80 px
+        {makePose({-0.12, 0.06, 0.45}, 20, -30, 90), {50, 60, 80}},  // about 110 by 95 px
+        {makePose({0.02, 0.02, 0.3}, 0, 0, 10), {80, 150}},          // 167 px
+    };
+    for (const Case& c : cases) {
+        const cv::Mat image = render({{7, c.truth}}, camera, 2, 7);
+        MarkerTracker full{TrackerConfig{}};
+        const auto reference = full.process(view(image), camera);
+        CHECK(reference.size() == 1);
+        for (const double side : c.sides) {
+            TrackerConfig config;
+            config.minMarkerSidePx = side;
+            MarkerTracker tracker(config);
+            const auto found = tracker.process(view(image), camera);
+            CHECK(found.size() == 1);
+            if (found.size() != 1 || reference.size() != 1) continue;
+            const double z = c.truth.position.z;
+            const double positionError = distance(found[0].pose.position, c.truth.position);
+            const double fullError = distance(reference[0].pose.position, c.truth.position);
+            const double angleError = degrees(angleBetween(found[0].pose.rotation, c.truth.rotation));
+            std::printf("  z=%.2f m, from %3.0f px: position error %.2f mm (%.2f at full size), "
+                        "rotation error %.2f deg, reprojection %.3f px\n",
+                        z, side, positionError * 1000, fullError * 1000, angleError,
+                        found[0].reprojectionErrorPx);
+            CHECK(found[0].id == 7);
+            CHECK(positionError < 0.01 * z);
+            CHECK(angleError < 2.0);
+            CHECK(found[0].reprojectionErrorPx < 0.5);
+            if (side < 58) CHECK(distance(found[0].pose.position, reference[0].pose.position) == 0);
+        }
+    }
+
+    // A marker about 100 px across, sharp and then smeared by 16 px as it moves.
+    TrackerConfig config;
+    config.minMarkerSidePx = 60;
+    MarkerTracker tracker(config);
+    int found = 0, recovered = 0;
+    double worst = 0;
+    for (int f = 0; f < 3; ++f) {
+        const Vec3 truth{-0.09 + 0.012 * f, 0.02, 0.5};
+        cv::Mat image = render({{3, makePose(truth, 10, 15, 5), 1.5}}, camera);
+        if (f > 0) cv::blur(image, image, {16, 1});
+        for (const auto& o : tracker.process(view(image), camera)) {
+            if (o.id != 3) continue;
+            ++found;
+            recovered += o.recovered;
+            worst = std::max(worst, distance(o.pose.position, truth));
+        }
+    }
+    std::printf("  through blur from 60 px: found %d/3, %d recovered, worst %.1f mm\n", found,
+                recovered, worst * 1000);
+    CHECK(found == 3);
+    CHECK(recovered == 2);
+    CHECK(worst < 0.05);
+
+    for (const double bad : {-1.0, std::nan(""), std::numeric_limits<double>::infinity()}) {
+        TrackerConfig c;
+        c.minMarkerSidePx = bad;
+        CHECK(throws<std::invalid_argument>([&] { MarkerTracker t(c); }));
+    }
+}
+
 // Every marker type parses by name, and its first and last IDs are found face-on.
 void allDictionaries() {
     const StandardCameraModel camera(intrinsics(false));
@@ -1317,6 +1391,7 @@ int main(int argc, char** argv) {
         {"recovers_blurred_markers", recoversBlurredMarkers},
         {"webcam_read_retry", webcamReadRetry},
         {"webcam_capture_clock", webcamCaptureClock},
+        {"smallest_marker_side", smallestMarkerSide},
         {"flat_body_poses", flatBodyPoses},
         {"book_body_poses", bookBodyPoses},
         {"flat_body_ambiguity", flatBodyAmbiguity},

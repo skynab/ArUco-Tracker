@@ -64,8 +64,9 @@ Options need the `--name=value` form. Use `--dict=6x6_250` and the like to choos
 type (see below), `--bodies=grid.yml` to track several markers as one object (see "Objects with
 several markers"), `--camera=1` for another webcam, `--images=folder` to read files instead,
 `--mcal=system.mcal` (and `--mcal-camera=M21614` if it has several cameras) for images recorded by
-an OptiTrack camera, `--headless` for CSV output, `--frames=300` to stop after that many frames,
-and `--help` for the rest. On first use, macOS asks for camera access for the app that started the program; use the
+an OptiTrack camera, `--min-side=80` to look only for markers at least 80 pixels across, which is
+about twice as fast (see "Speed"), `--headless` for CSV output, `--frames=300` to stop after that
+many frames, and `--help` for the rest. On first use, macOS asks for camera access for the app that started the program; use the
 Terminal app if no prompt appears.
 
 ### The tracking window
@@ -214,7 +215,8 @@ for (const auto& body : tracker.bodyObservations())
 ```
 
 `TrackerConfig` also sets the corner refinement, the largest threshold window and the number of
-recovery frames, as described under "Moving markers". `rejectedCandidates()` returns the outlines
+recovery frames, as described under "Moving markers", and the smallest marker side to look for,
+as described under "Speed". `rejectedCandidates()` returns the outlines
 of the last frame that did not decode.
 
 ### Smoothing
@@ -294,6 +296,26 @@ for one to ten markers. Add `--threads=1` for single-threaded times, which were 
 | 1280x720 | 4-6 ms | 7-8 ms |
 | 1920x1080 | 8-10 ms | 14-16 ms |
 | 2048x2048 | 18-19 ms | 26-28 ms |
+
+Nearly all of that is OpenCV finding the markers; working out the pose takes about 0.3 ms
+more per marker. When no marker will be small in the image, `TrackerConfig::minMarkerSidePx` (or
+`--min-side` in `track_demo` and `benchmark`) has OpenCV look for markers in a shrunk copy of the
+image, so that a marker that size becomes 40 pixels across. On an Intel Core i7-7700 with 4
+threads, `benchmark --min-side=64` (its markers are 90 pixels across) halved the times, with
+every marker still found:
+
+| Image, cluttered background | Every size | From 64 px |
+|---|---|---|
+| 1280x720, 1 and 10 markers | 8.6 and 11.4 ms | 5.0 and 7.6 ms |
+| 1920x1080, 1 and 10 markers | 18.6 and 22.0 ms | 8.6 and 10.8 ms |
+| 2048x2048, 1 and 10 markers | 34.5 and 37.6 ms | 15.4 and 18.2 ms |
+
+In the ray-traced tests the poses were as accurate as at full size, within 0.13 mm, and recovery
+still followed blurred markers. Markers smaller than the setting may be missed. Below 58 pixels
+it changes nothing: shrinking an image to more than 0.69 of its size, about 1/sqrt(2), put OpenCV's
+corners 1.3 to 2.2 pixels off, and poses 4 to 7 mm off at 0.4 to 0.5 m. OpenCV also gives the
+outlines it could not decode in the shrunk image's pixels, which the tracker scales back for
+recovery.
 
 ## Status
 

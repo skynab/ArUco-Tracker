@@ -51,7 +51,8 @@ int main(int argc, char** argv) try {
     cv::CommandLineParser args(argc, argv,
                                "{help h  |     | show this help }"
                                "{frames  | 100 | timed frames per case }"
-                               "{threads | 0   | OpenCV threads; 0 uses its default }");
+                               "{threads | 0   | OpenCV threads; 0 uses its default }"
+                               "{min-side | 0  | smallest marker side to look for, in pixels (TrackerConfig::minMarkerSidePx); the markers are 90 }");
     args.about("Time the tracker on generated images. Use a Release build.");
     if (args.has("help")) {
         args.printMessage();
@@ -59,12 +60,14 @@ int main(int argc, char** argv) try {
     }
     const int frames = args.get<int>("frames");
     const int threads = args.get<int>("threads");
+    TrackerConfig config;
+    config.minMarkerSidePx = args.get<double>("min-side");
     app::checkArgs(args);
     if (frames < 1 || threads < 0) throw std::runtime_error("invalid frame or thread count");
     if (threads > 0) cv::setNumThreads(threads);
 
-    std::printf("OpenCV %s, %d thread(s), %d frames per case\n", CV_VERSION, cv::getNumThreads(),
-                frames);
+    std::printf("OpenCV %s, %d thread(s), %d frames per case, markers from %g px\n", CV_VERSION,
+                cv::getNumThreads(), frames, config.minMarkerSidePx);
     std::printf("%-11s %-8s %7s %10s %10s %14s\n", "size", "scene", "markers", "median ms", "p95 ms",
                 "fps at median");
     for (const cv::Size size : {cv::Size(1280, 720), cv::Size(1920, 1080), cv::Size(2048, 2048)}) {
@@ -80,7 +83,7 @@ int main(int argc, char** argv) try {
                 const StandardCameraModel camera(i);
                 const ImageView view{image.data, image.cols, image.rows, image.step,
                                      PixelFormat::Gray8};
-                MarkerTracker tracker{TrackerConfig{}};
+                MarkerTracker tracker(config);
                 std::vector<double> times;
                 std::size_t found = 0;
                 for (int f = -10; f < frames; ++f) {  // The first ten are warm-up.

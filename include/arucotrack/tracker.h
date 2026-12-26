@@ -106,6 +106,14 @@ struct TrackerConfig {
     /// time. OpenCV's default is 23.
     int thresholdWindowMax = 23;
 
+    /// Smallest marker side to look for, in pixels; 0 looks for markers of every size. From 58
+    /// up, markers are looked for in a copy of the image shrunk so that a marker this size is 40
+    /// pixels across (OpenCV's ArUco3 method). That is several times faster for large images,
+    /// with corners as accurate as before, and markers smaller than this may be missed. Below 58
+    /// it changes nothing: shrinking the image to more than 0.69 of its size misplaces corners
+    /// by 1-2 pixels in OpenCV 4.14.
+    double minMarkerSidePx = 0;
+
     /// For how many frames a marker that stops decoding, as under motion blur, is followed
     /// through undecoded outlines near where it was heading. 0 turns this off. See
     /// MarkerObservation::recovered.
