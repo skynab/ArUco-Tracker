@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 33, and with
+Then run the tests, which use ray-traced images and need no camera. There are 34, and with
 `-j 4` they take 30 to 45 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
 ray-trace 36 frames each:
 
@@ -72,9 +72,10 @@ export PATH="$(cygpath -u "$(dirname "$compiler")"):$PATH"
 ctest --test-dir build-asan -C Release -j 4 --timeout 600 --output-on-failure
 ```
 
-Every test passed under it, the full set in 7 minutes rather than 35 seconds: the sanitizer slows the
-tests' ray tracer tenfold. CI leaves out the four slowest (`-E
-'ambiguity|history_prevents_flips|recovers_blurred_markers'`), about 3 minutes.
+Every test passed under it, the full set in 12 minutes (with other work on the machine) rather
+than 45 seconds: the sanitizer slows the tests' ray tracer tenfold. CI leaves out the five slowest (`-E
+'ambiguity|history_prevents_flips|recovers_blurred_markers|searches_near_markers'`), about 3
+minutes; `searches_near_markers` alone took 5.5 minutes under the sanitizer.
 
 ## 2. Drive it without a camera
 
@@ -113,9 +114,9 @@ extension`.
 | App | What to run | Needs a person? |
 |---|---|---|
 | `make_target` | `--id=0 --size-mm=50 --out=marker.png`; `--grid=3x2 --out=grid.png` for a grid and its body file `grid.yml`; `--board --out=board.png` for the calibration board | No |
-| `track_demo` | `--images=<folder> --headless` for CSV; `--bodies=grid.yml` to track a grid as one body; `--smooth` to filter poses over time; `--mcal=<file>` (with `--mcal-camera=<serial>` if it has several) for images from an OptiTrack camera; `--save=<existing folder>` for annotated frames; `--min-side=<px>` to look only for markers at least that size, about twice as fast; no `--images` for the webcam window | Only for the webcam |
+| `track_demo` | `--images=<folder> --headless` for CSV; `--bodies=grid.yml` to track a grid as one body; `--smooth` to filter poses over time; `--mcal=<file>` (with `--mcal-camera=<serial>` if it has several) for images from an OptiTrack camera; `--save=<existing folder>` for annotated frames; `--min-side=<px>` to look only for markers at least that size, about twice as fast; `--search-every=<n>` to search the whole image only every n frames and in between near the markers found; no `--images` for the webcam window | Only for the webcam |
 | `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc cancels; `--images=<folder>` uses every image with no window and prints the ± of each value, the views it left out and the share of the image covered | Yes for the webcam: someone moves a printed board |
-| `benchmark` | `--frames=20` for a quick run (about 10 seconds); `--threads=1` for single-threaded times; `--min-side=64` for times with `TrackerConfig::minMarkerSidePx` (its markers are 90 px) | No |
+| `benchmark` | `--frames=20` for a quick run (about 10 seconds); `--threads=1` for single-threaded times; `--min-side=64` for times with `TrackerConfig::minMarkerSidePx` (its markers are 90 px); `--search-every=5` for times with `TrackerConfig::searchWholeImageEvery`, where the mean, not the median, counts the whole-image frames | No |
 
 `make_target` and `track_demo` take `--dict=<type>` for the marker type: 22 types, from `4x4_50`
 to `7x7_1000`, plus `aruco_original`, `aruco_mip_36h12` and four AprilTag families. `--help` and
@@ -205,6 +206,9 @@ camera's, or `track_demo` stops with an error naming both sizes.
   1/sqrt(2) of its size, and the outlines it could not decode come back in the shrunk image's
   pixels, which `process()` in `src/tracker.cpp` scales back. If OpenCV now scales them itself,
   recovery with the setting on finds nothing; remove the scaling.
+- **`searches_near_markers` fails:** if marker 9 is found before frame 5, the frames in between
+  searched the whole image, so `searchRegions()` in `src/tracker.cpp` fell back to it; if the
+  moving marker's corners differ, its region was too tight for the threshold windows.
 - **`pose_refinement` fails:** it checks `refinePose` in `src/refine_pose.cpp`, which replaced
   OpenCV's `solvePnPRefineLM`, against `solvePnPRefineLM` run to the end. A worse cost means the
   refinement stops early or its Jacobian is wrong; poses apart at the same cost mean the test's

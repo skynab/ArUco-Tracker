@@ -65,7 +65,8 @@ type (see below), `--bodies=grid.yml` to track several markers as one object (se
 several markers"), `--camera=1` for another webcam, `--images=folder` to read files instead,
 `--mcal=system.mcal` (and `--mcal-camera=M21614` if it has several cameras) for images recorded by
 an OptiTrack camera, `--min-side=80` to look only for markers at least 80 pixels across, which is
-about twice as fast (see "Speed"), `--headless` for CSV output, `--frames=300` to stop after that
+about twice as fast, `--search-every=5` to search the whole image only every fifth frame and in
+between only near the markers found (see "Speed" for both), `--headless` for CSV output, `--frames=300` to stop after that
 many frames, and `--help` for the rest. On first use, macOS asks for camera access for the app that started the program; use the
 Terminal app if no prompt appears.
 
@@ -215,9 +216,9 @@ for (const auto& body : tracker.bodyObservations())
 ```
 
 `TrackerConfig` also sets the corner refinement, the largest threshold window and the number of
-recovery frames, as described under "Moving markers", and the smallest marker side to look for,
-as described under "Speed". `rejectedCandidates()` returns the outlines
-of the last frame that did not decode.
+recovery frames, as described under "Moving markers", and the smallest marker side to look for
+and how often to search the whole image, as described under "Speed". `rejectedCandidates()`
+returns the outlines of the last frame that did not decode, only from where the tracker looked.
 
 ### Smoothing
 
@@ -325,6 +326,27 @@ it changes nothing: shrinking an image to more than 0.69 of its size, about 1/sq
 corners 1.3 to 2.2 pixels off, and poses 4 to 7 mm off at 0.4 to 0.5 m. OpenCV also gives the
 outlines it could not decode in the shrunk image's pixels, which the tracker scales back for
 recovery.
+
+When the markers stay in a small part of the image, `TrackerConfig::searchWholeImageEvery` (or
+`--search-every` in `track_demo` and `benchmark`) has the tracker search the whole image only
+every that many frames. In between it looks only around where each marker found in the frame
+before, or still followed by recovery, is heading: its outline, widened on every side by its side,
+its moves since and the largest threshold window. Regions that overlap become one, and if they would cover more than half the
+image, the whole image is searched. A marker that comes into view elsewhere is found at the next
+whole-image search, and losing a marker from its region makes the next frame search the whole
+image. In the tests, corners came out within 0.0001 pixels of a search of every frame. On the
+i7-7700 with one thread, and other work on half its cores, `benchmark --search-every=5` gave these
+mean times, with the markers standing still:
+
+| Image, cluttered background | Every frame | Every 5 frames |
+|---|---|---|
+| 1280x720, 1 and 10 markers | 19.8 and 20.9 ms | 5.1 and 20.2 ms |
+| 1920x1080, 1 and 10 markers | 42.1 and 44.1 ms | 9.6 and 23.4 ms |
+| 2048x2048, 1 and 10 markers | 78.6 and 78.3 ms | 16.4 and 29.5 ms |
+
+The frames in between took 1.2 to 1.6 ms for one marker at every size. Ten markers spread over a
+1280x720 image cover more than half of it, so there the whole image was searched every frame.
+The two settings can be combined.
 
 ## Status
 

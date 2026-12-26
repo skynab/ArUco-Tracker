@@ -114,6 +114,15 @@ struct TrackerConfig {
     /// by 1-2 pixels in OpenCV 4.14.
     double minMarkerSidePx = 0;
 
+    /// Every how many frames to look for markers in the whole image; 1 looks everywhere in
+    /// every frame. Above 1, the frames in between look only around the markers found in the
+    /// frame before, or still followed by recovery, which is much faster when they cover a small
+    /// part of the image. A marker that comes into view away from those is then found by the
+    /// next whole-image search, up to this many frames later. After a frame that loses a marker
+    /// found in the frame before, the next frame searches the whole image. rejectedCandidates()
+    /// then holds only the outlines found where the tracker looked.
+    int searchWholeImageEvery = 1;
+
     /// For how many frames a marker that stops decoding, as under motion blur, is followed
     /// through undecoded outlines near where it was heading. 0 turns this off. See
     /// MarkerObservation::recovered.

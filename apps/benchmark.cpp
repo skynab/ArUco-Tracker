@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/objdetect/aruco_detector.hpp>
@@ -52,7 +53,8 @@ int main(int argc, char** argv) try {
                                "{help h  |     | show this help }"
                                "{frames  | 100 | timed frames per case }"
                                "{threads | 0   | OpenCV threads; 0 uses its default }"
-                               "{min-side | 0  | smallest marker side to look for, in pixels (TrackerConfig::minMarkerSidePx); the markers are 90 }");
+                               "{min-side | 0  | smallest marker side to look for, in pixels (TrackerConfig::minMarkerSidePx); the markers are 90 }"
+                               "{search-every | 1 | search the whole image every this many frames (TrackerConfig::searchWholeImageEvery); the markers stand still }");
     args.about("Time the tracker on generated images. Use a Release build.");
     if (args.has("help")) {
         args.printMessage();
@@ -62,14 +64,17 @@ int main(int argc, char** argv) try {
     const int threads = args.get<int>("threads");
     TrackerConfig config;
     config.minMarkerSidePx = args.get<double>("min-side");
+    config.searchWholeImageEvery = args.get<int>("search-every");
     app::checkArgs(args);
     if (frames < 1 || threads < 0) throw std::runtime_error("invalid frame or thread count");
     if (threads > 0) cv::setNumThreads(threads);
 
-    std::printf("OpenCV %s, %d thread(s), %d frames per case, markers from %g px\n", CV_VERSION,
-                cv::getNumThreads(), frames, config.minMarkerSidePx);
-    std::printf("%-11s %-8s %7s %10s %10s %14s\n", "size", "scene", "markers", "median ms", "p95 ms",
-                "fps at median");
+    std::printf("OpenCV %s, %d thread(s), %d frames per case, markers from %g px, whole image every "
+                "%d frame(s)\n",
+                CV_VERSION, cv::getNumThreads(), frames, config.minMarkerSidePx,
+                config.searchWholeImageEvery);
+    std::printf("%-11s %-8s %7s %10s %10s %10s %14s\n", "size", "scene", "markers", "median ms",
+                "mean ms", "p95 ms", "fps at mean");
     for (const cv::Size size : {cv::Size(1280, 720), cv::Size(1920, 1080), cv::Size(2048, 2048)}) {
         for (const bool clutter : {false, true}) {
             for (const int markers : {1, 10}) {
@@ -85,19 +90,24 @@ int main(int argc, char** argv) try {
                                      PixelFormat::Gray8};
                 MarkerTracker tracker(config);
                 std::vector<double> times;
-                std::size_t found = 0;
+                std::size_t found = SIZE_MAX;  // the fewest in any timed frame
                 for (int f = -10; f < frames; ++f) {  // The first ten are warm-up.
                     const auto start = std::chrono::steady_clock::now();
-                    found = tracker.process(view, camera).size();
+                    const std::size_t n = tracker.process(view, camera).size();
                     const std::chrono::duration<double, std::milli> elapsed =
                         std::chrono::steady_clock::now() - start;
-                    if (f >= 0) times.push_back(elapsed.count());
+                    if (f >= 0) {
+                        times.push_back(elapsed.count());
+                        found = std::min(found, n);
+                    }
                 }
                 std::sort(times.begin(), times.end());
                 const double median = times[times.size() / 2];
-                std::printf("%4dx%-6d %-8s %4zu/%-2d %10.2f %10.2f %14.0f\n", size.width,
-                            size.height, clutter ? "clutter" : "plain", found, markers, median,
-                            times[times.size() * 95 / 100], 1000 / median);
+                double mean = 0;
+                for (const double t : times) mean += t / static_cast<double>(times.size());
+                std::printf("%4dx%-6d %-8s %4zu/%-2d %10.2f %10.2f %10.2f %14.0f\n", size.width,
+                            size.height, clutter ? "clutter" : "plain", found, markers, median, mean,
+                            times[times.size() * 95 / 100], 1000 / mean);
             }
         }
     }

@@ -257,6 +257,7 @@ int main(int argc, char** argv) try {
             "{threshold-window | 23       | largest adaptive-threshold window in pixels; larger finds more blurred markers but is slower }"
             "{recovery-frames  | 10       | follow a marker through this many blurred frames; 0 turns it off }"
             "{min-side         | 0        | smallest marker side in pixels to look for; from 58, detection is faster but misses smaller markers }"
+            "{search-every     | 1        | search the whole image every this many frames, and in between only near the markers found; faster, but new markers wait for the next whole search }"
             "{exposure         | auto     | webcam exposure: auto, or a power of two in seconds such as -7 for 1/128 s }"
             "{gain             |          | webcam gain in the camera's own units }"
             "{frames           | 0        | stop after this many frames; 0 runs until stopped }"
@@ -294,6 +295,7 @@ int main(int argc, char** argv) try {
     TrackerConfig config;
     config.markerSizeMeters = args.get<double>("size-mm") / 1000;
     config.minMarkerSidePx = args.get<double>("min-side");
+    config.searchWholeImageEvery = args.get<int>("search-every");
     if (args.has("bodies")) config.bodies = loadBodies(args.get<std::string>("bodies"));
     const auto makeConfig = [&] {
         TrackerConfig c = config;
@@ -503,10 +505,15 @@ int main(int argc, char** argv) try {
                                   : webcam->usingCameraTimes() ? ", timed by the camera"
                                                                : ", timed on arrival"),
              ""},
-            {"detection", cv::format("%.1f ms per frame%s", detectionMs,
-                                     config.minMarkerSidePx > 0
-                                         ? cv::format(", markers from %g px", config.minMarkerSidePx).c_str()
-                                         : ""),
+            {"detection",
+             cv::format("%.1f ms per frame%s%s", detectionMs,
+                        config.minMarkerSidePx > 0
+                            ? cv::format(", markers from %g px", config.minMarkerSidePx).c_str()
+                            : "",
+                        config.searchWholeImageEvery > 1
+                            ? cv::format(", whole image every %d frames", config.searchWholeImageEvery)
+                                  .c_str()
+                            : ""),
              ""},
             {"found", cv::format("%zu, %d recovered", observations.size(), recovered), ""},
             {"smoothing", controls.smooth ? "on: poses filtered over time" : "off", "f"},

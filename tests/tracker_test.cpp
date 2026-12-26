@@ -1005,6 +1005,93 @@ void bodyConfigAndFiles() {
 // A pose with Gaussian noise: in metres on each axis, and in degrees about a random axis.
 Pose noisy(const Pose& truth, double positionSigma, double rotationSigmaDeg, cv::RNG& rng);
 
+const MarkerObservation* findId(const std::vector<MarkerObservation>& found, int id) {
+    for (const MarkerObservation& o : found)
+        if (o.id == id) return &o;
+    return nullptr;
+}
+
+// Searching the whole image only every few frames, and in between only around the markers of
+// the frame before, finds those as a search of every frame does. A marker that comes into view
+// elsewhere waits for the next whole-image search, one that jumps away is found again in the
+// next frame, and one blurred by motion is recovered as before.
+void searchesNearMarkers() {
+    const StandardCameraModel camera(intrinsics(false));
+    TrackerConfig sometimes;
+    sometimes.searchWholeImageEvery = 4;
+    MarkerTracker everywhere{TrackerConfig{}}, near{sometimes};
+    double worstCornerPx = 0;
+    for (int f = 1; f <= 8; ++f) {  // the tracker's frames 1 to 8; 1 and 5 search everywhere
+        // Marker 7 moves 40 pixels a frame; marker 9 comes into view in frame 2, far from it.
+        std::vector<Marker> markers{{7, makePose({-0.15 + 0.02 * f, 0.01, 0.5}, 20, -15, 30)}};
+        if (f >= 2) markers.push_back({9, makePose({0.2, -0.12, 0.5}, -10, 25, 0)});
+        const cv::Mat image = render(markers, camera, 2, f);
+        const auto all = everywhere.process(view(image), camera);
+        const auto some = near.process(view(image), camera);
+        const MarkerObservation *a = findId(all, 7), *b = findId(some, 7);
+        CHECK(a && b);
+        if (a && b)
+            for (int k = 0; k < 4; ++k)
+                worstCornerPx = std::max(worstCornerPx, std::hypot(a->corners[k].x - b->corners[k].x,
+                                                                   a->corners[k].y - b->corners[k].y));
+        CHECK((findId(all, 9) != nullptr) == (f >= 2));
+        CHECK((findId(some, 9) != nullptr) == (f >= 5));
+    }
+    std::printf("  moving marker: corners at most %.2g px from a search of every frame\n",
+                worstCornerPx);
+    CHECK(worstCornerPx < 1e-3);
+
+    // Marker 7 jumps across the image in frame 4: lost there, found in frame 5.
+    sometimes.searchWholeImageEvery = 10;
+    MarkerTracker jumping{sometimes};
+    for (int f = 1; f <= 5; ++f) {
+        const double x = f < 4 ? -0.1 : 0.15;
+        const auto found =
+            jumping.process(view(render({{7, makePose({x, 0, 0.5}, 20, 0, 0)}}, camera, 2, f)), camera);
+        CHECK((findId(found, 7) != nullptr) == (f != 4));
+    }
+
+    // Under motion blur, recovery follows the marker as it does with a search of every frame.
+    MarkerTracker blurredEverywhere{TrackerConfig{}}, blurredNear{sometimes};
+    int recoveredBoth = 0;
+    for (int f = 1; f <= 6; ++f) {
+        cv::Mat image = render({{3, makePose({-0.09 + 0.012 * f, 0.02, 0.5}, 10, 15, 5), 1.5}}, camera);
+        if (f > 1) cv::blur(image, image, {16, 1});
+        const auto all = blurredEverywhere.process(view(image), camera);
+        const auto some = blurredNear.process(view(image), camera);
+        const MarkerObservation *a = findId(all, 3), *b = findId(some, 3);
+        CHECK((a != nullptr) == (b != nullptr));
+        if (!a || !b) continue;
+        CHECK(a->recovered == b->recovered);
+        CHECK(distance(a->pose.position, b->pose.position) < 1e-6);
+        recoveredBoth += a->recovered && b->recovered;
+    }
+    std::printf("  blurred marker: recovered in %d frames with either search\n", recoveredBoth);
+    CHECK(recoveredBoth >= 2);
+
+    // Marker 3 is hidden in frames 3 and 4 and comes back blurred in frame 5, where it was
+    // heading, while marker 9 stays in view: frame 5 looks only near the two, and still recovers
+    // marker 3, as a search of every frame does.
+    MarkerTracker hiddenEverywhere{TrackerConfig{}}, hiddenNear{sometimes};
+    for (int f = 1; f <= 5; ++f) {
+        std::vector<Marker> markers{{9, makePose({0.2, -0.12, 0.5}, -10, 25, 0)}};
+        if (f <= 2 || f == 5)
+            markers.push_back({3, makePose({-0.09 + 0.012 * f, 0.02, 0.5}, 10, 15, 5), 1.5});
+        cv::Mat image = render(markers, camera);
+        if (f == 5) cv::blur(image, image, {16, 1});
+        const auto all = hiddenEverywhere.process(view(image), camera);
+        const auto some = hiddenNear.process(view(image), camera);
+        if (f < 5) continue;
+        const MarkerObservation *a = findId(all, 3), *b = findId(some, 3);
+        CHECK(a && a->recovered);
+        CHECK(b && b->recovered);
+        if (a && b) CHECK(distance(a->pose.position, b->pose.position) < 1e-6);
+    }
+
+    sometimes.searchWholeImageEvery = 0;
+    CHECK(throws<std::invalid_argument>([&] { MarkerTracker t(sometimes); }));
+}
+
 // The refinement that replaced OpenCV's solvePnPRefineLM ends where it does, from the same start:
 // for a marker's four corners from each of IPPE's two poses, as the tracker starts, and for two
 // markers at an angle, as on a body, from a pose a few degrees off. (From such a start, a marker
@@ -1505,6 +1592,7 @@ int main(int argc, char** argv) {
         {"webcam_capture_clock", webcamCaptureClock},
         {"smallest_marker_side", smallestMarkerSide},
         {"pose_refinement", poseRefinement},
+        {"searches_near_markers", searchesNearMarkers},
         {"flat_body_poses", flatBodyPoses},
         {"book_body_poses", bookBodyPoses},
         {"flat_body_ambiguity", flatBodyAmbiguity},

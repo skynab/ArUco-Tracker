@@ -108,7 +108,7 @@ jobs:
             test -f "$bin/clang_rt.asan_dynamic-x86_64.dll"
             export PATH="$bin:$PATH"
             ctest --test-dir build-asan -C Release -j 4 --timeout 600 --output-on-failure \
-              -E 'ambiguity|history_prevents_flips|recovers_blurred_markers'
+              -E 'ambiguity|history_prevents_flips|recovers_blurred_markers|searches_near_markers'
           } 2>&1 | tee log.txt
 
       # Builds a separate project against the installed package, with the OpenCV built above.

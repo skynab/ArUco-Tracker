@@ -281,6 +281,14 @@ struct MarkerTracker::Impl {
     std::vector<Quad> rejected;
     std::vector<BodyObservation> bodies;
     std::uint64_t frame = 0;
+    std::uint64_t wholeImageFrame = 0;  ///< Last frame whose whole image was searched.
+    bool searchWholeImage = true;       ///< Whether the next frame must search the whole image.
+
+    // Finds markers in an image or part of one, in its own pixels.
+    void detect(const cv::Mat& gray, std::vector<std::vector<cv::Point2f>>& corners,
+                std::vector<int>& ids, std::vector<std::vector<cv::Point2f>>& outlines);
+    // The parts of an image this size to search in this frame, without overlaps.
+    std::vector<cv::Rect> searchRegions(cv::Size size) const;
 
     std::optional<MarkerObservation> observe(int id, const Quad& corners, bool unique,
                                              bool recovered, const ICameraModel& camera);
@@ -302,6 +310,8 @@ MarkerTracker::MarkerTracker(const TrackerConfig& config) : impl_(std::make_uniq
         throw std::invalid_argument("the smallest marker side cannot be negative");
     if (!(config.bodyOutlierFraction > 0))
         throw std::invalid_argument("the body outlier fraction must be positive");
+    if (config.searchWholeImageEvery < 1)
+        throw std::invalid_argument("the whole image must be searched every 1 or more frames");
     cv::aruco::DetectorParameters parameters;
     parameters.cornerRefinementMethod = toOpenCv(config.cornerRefinement);
     parameters.adaptiveThreshWinSizeMax = config.thresholdWindowMax;
@@ -322,6 +332,7 @@ MarkerTracker& MarkerTracker::operator=(MarkerTracker&&) noexcept = default;
 void MarkerTracker::reset() {
     impl_->history.clear();
     impl_->bodyHistory.clear();
+    impl_->searchWholeImage = true;
 }
 
 const std::vector<std::array<Point2, 4>>& MarkerTracker::rejectedCandidates() const {
@@ -669,38 +680,27 @@ std::vector<MarkerObservation> MarkerTracker::process(const ImageView& image,
     forgetOld(impl_->history);
     forgetOld(impl_->bodyHistory);
 
-    // ArUco3's shrinking is a share of the image's longest side, so it changes with the size.
-    const int longestSide = std::max(gray.cols, gray.rows);
-    if (config.minMarkerSidePx > 0 && longestSide != impl_->detectorLongestSide) {
-        const double shrink = kShrunkSidePx / config.minMarkerSidePx;
-        cv::aruco::DetectorParameters parameters = impl_->detector.getDetectorParameters();
-        parameters.useAruco3Detection = shrink <= kMaxShrink;
-        parameters.minSideLengthCanonicalImg = kCanonicalSidePx;
-        // OpenCV shrinks by minSideLengthCanonicalImg / (minSideLengthCanonicalImg +
-        // longestSide * minMarkerLengthRatioOriginalImg).
-        parameters.minMarkerLengthRatioOriginalImg = static_cast<float>(
-            parameters.useAruco3Detection ? kCanonicalSidePx * (1 / shrink - 1) / longestSide : 0);
-        impl_->detector.setDetectorParameters(parameters);
-        impl_->detectorLongestSide = longestSide;
-        // The same sum as OpenCV's, in float.
-        impl_->shrink = parameters.useAruco3Detection
-                            ? static_cast<float>(parameters.minSideLengthCanonicalImg) /
-                                  (static_cast<float>(parameters.minSideLengthCanonicalImg) +
-                                   static_cast<float>(longestSide) *
-                                       parameters.minMarkerLengthRatioOriginalImg)
-                            : 1.f;
-    }
+    const std::vector<cv::Rect> regions = impl_->searchRegions(gray.size());
+    const bool wholeImage = regions.size() == 1 && regions[0].size() == gray.size();
+    if (wholeImage) impl_->wholeImageFrame = impl_->frame;
+    // The markers found in the frame before, all of which are looked for around where they were.
+    std::vector<int> previousIds;
+    for (const auto& [id, h] : impl_->history)
+        if (h.frame + 1 == impl_->frame) previousIds.push_back(id);
 
     std::vector<std::vector<cv::Point2f>> corners, rejected;
     std::vector<int> ids;
-    impl_->detector.detectMarkers(gray, corners, ids, rejected);
-    // ArUco3 gives the outlines it could not decode in the shrunk image's pixels, so scale them
-    // back; recovery needs them where the markers are.
-    if (config.minMarkerSidePx > 0 && impl_->shrink != 1.f) {
-        const double sx = static_cast<double>(gray.cols) / cvRound(impl_->shrink * gray.cols);
-        const double sy = static_cast<double>(gray.rows) / cvRound(impl_->shrink * gray.rows);
-        for (auto& quad : rejected)
-            for (auto& p : quad) p = {float((p.x + 0.5) * sx - 0.5), float((p.y + 0.5) * sy - 0.5)};
+    for (const cv::Rect& r : regions) {
+        std::vector<std::vector<cv::Point2f>> c, j;
+        std::vector<int> i;
+        impl_->detect(gray(r), c, i, j);
+        for (auto* quads : {&c, &j})
+            for (auto& quad : *quads)
+                for (auto& p : quad)
+                    p += cv::Point2f(static_cast<float>(r.x), static_cast<float>(r.y));
+        corners.insert(corners.end(), c.begin(), c.end());
+        ids.insert(ids.end(), i.begin(), i.end());
+        rejected.insert(rejected.end(), j.begin(), j.end());
     }
     impl_->rejected.clear();
     for (const auto& quad : rejected) impl_->rejected.push_back(toQuad(quad));
@@ -713,7 +713,101 @@ std::vector<MarkerObservation> MarkerTracker::process(const ImageView& image,
     }
     if (config.recoveryFrames > 0) impl_->recover(ids, observations, camera);
     impl_->solveBodies(observations, camera);
+
+    // A marker lost from where it was may have moved further than the search reached.
+    impl_->searchWholeImage = std::any_of(previousIds.begin(), previousIds.end(), [&](int id) {
+        return std::none_of(observations.begin(), observations.end(),
+                            [&](const MarkerObservation& o) { return o.id == id; });
+    });
     return observations;
+}
+
+std::vector<cv::Rect> MarkerTracker::Impl::searchRegions(cv::Size size) const {
+    const cv::Rect whole({0, 0}, size);
+    const auto interval = static_cast<std::uint64_t>(config.searchWholeImageEvery);
+    if (interval <= 1 || searchWholeImage || frame - wholeImageFrame >= interval) return {whole};
+
+    // Around where each marker found in the frame before, or still followed by recovery, is
+    // heading: its side and its moves since further on every side, and the largest threshold
+    // window, which must see the margin.
+    std::vector<cv::Rect> regions;
+    for (const auto& [id, h] : history) {
+        const std::uint64_t gap = frame - h.frame;
+        const bool recoverable =
+            config.recoveryFrames > 0 && gap <= kMaxRecoveryGap &&
+            frame - h.decodedFrame <= static_cast<std::uint64_t>(config.recoveryFrames);
+        if (gap != 1 && !recoverable) continue;
+        const double dx = h.velocity.x * static_cast<double>(gap);
+        const double dy = h.velocity.y * static_cast<double>(gap);
+        float left = std::numeric_limits<float>::max(), top = left, right = -left, bottom = -left;
+        for (const Point2& p : h.corners) {
+            left = std::min(left, static_cast<float>(p.x + dx));
+            right = std::max(right, static_cast<float>(p.x + dx));
+            top = std::min(top, static_cast<float>(p.y + dy));
+            bottom = std::max(bottom, static_cast<float>(p.y + dy));
+        }
+        const double reach = meanEdge(h.corners) + std::hypot(dx, dy) + config.thresholdWindowMax;
+        const cv::Rect r(cv::Point(cvFloor(left - reach), cvFloor(top - reach)),
+                         cv::Point(cvCeil(right + reach) + 1, cvCeil(bottom + reach) + 1));
+        if (!(r & whole).empty()) regions.push_back(r & whole);
+    }
+    if (regions.empty()) return {whole};
+    // Overlapping regions become one, so no marker is found twice.
+    for (bool merged = true; merged;) {
+        merged = false;
+        for (std::size_t i = 0; i < regions.size() && !merged; ++i)
+            for (std::size_t j = i + 1; j < regions.size() && !merged; ++j)
+                if (!(regions[i] & regions[j]).empty()) {
+                    regions[i] |= regions[j];
+                    regions.erase(regions.begin() + static_cast<std::ptrdiff_t>(j));
+                    merged = true;
+                }
+    }
+    double area = 0;
+    for (const cv::Rect& r : regions) area += r.area();
+    if (area > 0.5 * whole.area()) return {whole};  // hardly faster than searching everywhere
+    // In the same order whatever the history's order, so the results are too.
+    std::sort(regions.begin(), regions.end(), [](const cv::Rect& a, const cv::Rect& b) {
+        return std::tie(a.y, a.x) < std::tie(b.y, b.x);
+    });
+    return regions;
+}
+
+void MarkerTracker::Impl::detect(const cv::Mat& gray,
+                                 std::vector<std::vector<cv::Point2f>>& corners,
+                                 std::vector<int>& ids,
+                                 std::vector<std::vector<cv::Point2f>>& outlines) {
+    // ArUco3's shrinking is a share of the image's longest side, so it changes with the size.
+    const int longestSide = std::max(gray.cols, gray.rows);
+    if (config.minMarkerSidePx > 0 && longestSide != detectorLongestSide) {
+        const double wanted = kShrunkSidePx / config.minMarkerSidePx;
+        cv::aruco::DetectorParameters parameters = detector.getDetectorParameters();
+        parameters.useAruco3Detection = wanted <= kMaxShrink;
+        parameters.minSideLengthCanonicalImg = kCanonicalSidePx;
+        // OpenCV shrinks by minSideLengthCanonicalImg / (minSideLengthCanonicalImg +
+        // longestSide * minMarkerLengthRatioOriginalImg).
+        parameters.minMarkerLengthRatioOriginalImg = static_cast<float>(
+            parameters.useAruco3Detection ? kCanonicalSidePx * (1 / wanted - 1) / longestSide : 0);
+        detector.setDetectorParameters(parameters);
+        detectorLongestSide = longestSide;
+        // The same sum as OpenCV's, in float.
+        shrink = parameters.useAruco3Detection
+                     ? static_cast<float>(parameters.minSideLengthCanonicalImg) /
+                           (static_cast<float>(parameters.minSideLengthCanonicalImg) +
+                            static_cast<float>(longestSide) *
+                                parameters.minMarkerLengthRatioOriginalImg)
+                     : 1.f;
+    }
+
+    detector.detectMarkers(gray, corners, ids, outlines);
+    // ArUco3 gives the outlines it could not decode in the shrunk image's pixels, so scale them
+    // back; recovery needs them where the markers are.
+    if (config.minMarkerSidePx > 0 && shrink != 1.f) {
+        const double sx = static_cast<double>(gray.cols) / cvRound(shrink * gray.cols);
+        const double sy = static_cast<double>(gray.rows) / cvRound(shrink * gray.rows);
+        for (auto& quad : outlines)
+            for (auto& p : quad) p = {float((p.x + 0.5) * sx - 0.5), float((p.y + 0.5) * sy - 0.5)};
+    }
 }
 
 }  // namespace arucotrack
