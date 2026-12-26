@@ -1,6 +1,6 @@
 ---
 name: run-aruco-tracker
-description: Build and run the ArUco-Tracker apps (track_demo, make_target, calibrate, benchmark) and drive them to a visible result. Use this whenever you are asked to run, start, launch, build, try, demo or screenshot this program or any of its apps, to check that a change works in the real apps rather than only in tests, to run its tests or benchmark, or to track markers from a webcam or an image folder, on Windows or macOS.
+description: Build and run the ArUco-Tracker apps (track_demo, make_target, calibrate, benchmark) and drive them to a visible result. Use this whenever you are asked to run, start, launch, build, try, demo or screenshot this program or any of its apps, to check that a change works in the real apps rather than only in tests, to run its tests or benchmark, or to track markers from a webcam, an image folder or a video file, on Windows or macOS.
 ---
 
 # Run ArUco-Tracker
@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 34, and with
+Then run the tests, which use ray-traced images and need no camera. There are 35, and with
 `-j 4` they take 30 to 45 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
 ray-trace 36 frames each:
 
@@ -114,8 +114,8 @@ extension`.
 | App | What to run | Needs a person? |
 |---|---|---|
 | `make_target` | `--id=0 --size-mm=50 --out=marker.png`; `--grid=3x2 --out=grid.png` for a grid and its body file `grid.yml`; `--board --out=board.png` for the calibration board | No |
-| `track_demo` | `--images=<folder> --headless` for CSV; `--bodies=grid.yml` to track a grid as one body; `--smooth` to filter poses over time; `--mcal=<file>` (with `--mcal-camera=<serial>` if it has several) for images from an OptiTrack camera; `--save=<existing folder>` for annotated frames; `--min-side=<px>` to look only for markers at least that size, about twice as fast; `--search-every=<n>` to search the whole image only every n frames and in between near the markers found; no `--images` for the webcam window | Only for the webcam |
-| `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc cancels; `--images=<folder>` uses every image with no window and prints the ± of each value, the views it left out and the share of the image covered | Yes for the webcam: someone moves a printed board |
+| `track_demo` | `--images=<folder> --headless` for CSV; `--video=<file>` instead of `--images` for a recording; `--bodies=grid.yml` to track a grid as one body; `--smooth` to filter poses over time; `--mcal=<file>` (with `--mcal-camera=<serial>` if it has several) for images from an OptiTrack camera; `--save=<existing folder>` for annotated frames; `--min-side=<px>` to look only for markers at least that size, about twice as fast; `--search-every=<n>` to search the whole image only every n frames and in between near the markers found; no `--images` for the webcam window | Only for the webcam |
+| `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc cancels; `--images=<folder>` uses every image with no window and prints the ± of each value, the views it left out and the share of the image covered; `--video=<file>` takes a view every `--video-step=0.5` seconds, also with no window | Yes for the webcam: someone moves a printed board |
 | `benchmark` | `--frames=20` for a quick run (about 10 seconds); `--threads=1` for single-threaded times; `--min-side=64` for times with `TrackerConfig::minMarkerSidePx` (its markers are 90 px); `--search-every=5` for times with `TrackerConfig::searchWholeImageEvery`, where the mean, not the median, counts the whole-image frames | No |
 
 `make_target` and `track_demo` take `--dict=<type>` for the marker type: 22 types, from `4x4_50`
@@ -127,7 +127,10 @@ track that folder with the same `--dict`; a different type finds nothing.
 Webcam and image options shared by `track_demo` and `calibrate`: `--camera=<index>` (default 0),
 `--width=` and `--height=` (default 1280x720), `--images=<folder>` of PNG, JPEG or BMP files read
 in name order, numbers by value (`frame_2` before `frame_10`), at 30 frames per second of
-timestamps.
+timestamps, and `--video=<file>`, timed by the file. To make a test video from an image, FFmpeg
+works: `ffmpeg -loop 1 -i grid.png -t 2 -r 30 -c:v libx264 -pix_fmt yuv420p grid.mp4`. A video
+with the board only turning flat in the image, never tilted, gives `calibrate` a meaningless lens
+(fx in the hundreds of thousands) without a warning; tilt the board.
 
 ### Live webcam
 

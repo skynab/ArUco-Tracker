@@ -48,6 +48,9 @@ programs run, for the sanitizer's DLL.
    ./build/apps/calibrate --square-mm=35 --out=camera.yml
    ```
 
+   To calibrate from a recording instead, `--video=board.mp4` takes a view every half second
+   (`--video-step=` changes it) with no window.
+
    It prints the focal lengths and image centre with their standard deviations, leaves out views
    that fit far worse than the rest (perhaps blurred) one at a time, and warns when the views'
    corners reach less than 75% of the image. In synthetic tests, views reaching the image's edges
@@ -62,7 +65,8 @@ programs run, for the sanitizer's DLL.
 
 Options need the `--name=value` form. Use `--dict=6x6_250` and the like to choose the marker
 type (see below), `--bodies=grid.yml` to track several markers as one object (see "Objects with
-several markers"), `--camera=1` for another webcam, `--images=folder` to read files instead,
+several markers"), `--camera=1` for another webcam, `--images=folder` or `--video=file.mp4` to
+read files instead (see "Video files"),
 `--mcal=system.mcal` (and `--mcal-camera=M21614` if it has several cameras) for images recorded by
 an OptiTrack camera, `--min-side=80` to look only for markers at least 80 pixels across, which is
 about twice as fast, `--search-every=5` to search the whole image only every fifth frame and in
@@ -90,8 +94,8 @@ saves a snapshot, and Esc or `q` quits. The panel also shows the camera's frame 
 brightness, whether frames are timed by the camera or on arrival, the detection time, how many
 markers were found and recovered, and how many bodies; each marker's label gives its speed in
 pixels per frame. While the frame is paused, a change detects the frozen frame again, without
-the motion history that recovery needs. With `--images`, the window stays on the last image until
-you quit.
+the motion history that recovery needs. With `--images` or `--video`, the window stays on the last
+frame until you quit.
 
 The webcam's own exposure and gain are put back when `track_demo` quits, also after Ctrl+C, but
 not if the process is killed.
@@ -258,8 +262,9 @@ find_package(arucotrack 0.1 REQUIRED)
 target_link_libraries(my_app PRIVATE arucotrack::arucotrack)
 ```
 
-`arucotrack::optitrack` adds the OptiTrack lens model, and `arucotrack::webcam` and
-`arucotrack::images` the frame sources, which are installed only when the apps are built.
+`arucotrack::optitrack` adds the OptiTrack lens model, and `arucotrack::webcam`,
+`arucotrack::images` and `arucotrack::video` the frame sources, which are installed only when the
+apps are built.
 Include their headers by file name, such as `#include "webcam_source.h"`. The libraries are
 static and link OpenCV privately, so the package finds OpenCV 4.7+ again for your program to
 link. Debug builds install with a `d` suffix, so both configurations can share a prefix. The apps
@@ -281,7 +286,7 @@ then adds no install rules unless `ARUCOTRACK_INSTALL` is on.
 | Path | Contents |
 |---|---|
 | `include/arucotrack/`, `src/` | Core library; no OpenCV types in public headers |
-| `sources/webcam/`, `sources/images/` | Frame sources |
+| `sources/webcam/`, `sources/images/`, `sources/video/` | Frame sources |
 | `sources/optitrack/` | OptiTrack lens model and `.mcal` reader; the Camera SDK frame source will go here |
 | `apps/` | `track_demo`, `calibrate`, `make_target`, `benchmark` |
 | `tests/` | Ray-traced images with known poses; no camera needed |
@@ -365,6 +370,19 @@ transforms made it hang on opening, so the webcam source turns them off on Windo
 the source reports `NotReady` and keeps trying, and reports `End` only once reads have failed for
 2 seconds in a row (`WebcamConfig::retrySeconds`), as when the camera is unplugged. It does not
 reopen a camera that comes back.
+
+### Video files
+
+`--video=file` in `track_demo` and `calibrate`, or `VideoFileSource` from `arucotrack::video`,
+plays back a recording as fast as the tracker takes it, each frame timed by the file, so
+smoothing sees the real time between frames. The file's first frame need not be at 0 s: an MP4
+from FFmpeg's H.264 encoder started at 0.133 s. Which files open depends on OpenCV's video
+backends. The vcpkg build reads MP4 and the like through Media Foundation on Windows, and
+everywhere Motion JPEG AVI files, which OpenCV reads itself; on Linux it reads nothing else, as it
+has no FFmpeg or GStreamer. `VideoFileSource`'s second argument picks a backend by name, such as
+`CV_MJPEG`. OpenCV's own Motion JPEG reader gives the time of the next frame after each read, and
+the others that of the frame just read, so the source asks it before reading instead. Tried on
+Windows only, with MP4 and AVI files written by OpenCV and FFmpeg.
 
 Webcam frames are timed by the camera where its driver gives the capture time on the program's
 steady clock, as Media Foundation does, and otherwise when they arrive, before decoding. The BRIO

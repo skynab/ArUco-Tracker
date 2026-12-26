@@ -27,8 +27,10 @@
 #include "rotation.h"
 #ifdef ARUCOTRACK_TEST_IMAGE_SOURCE
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/videoio.hpp>
 
 #include "image_folder_source.h"
+#include "video_file_source.h"
 #endif
 
 using namespace arucotrack;
@@ -1506,6 +1508,89 @@ void imageFolderSource() {
     CHECK(throws<std::runtime_error>([&] { broken.grab(frame); }));
     fs::remove_all(folder);
 }
+
+// A video file plays back frame by frame, in order and timed by the file, and markers in it are
+// tracked. Motion JPEG AVI files are written and read by OpenCV itself everywhere; MP4 is tried
+// where OpenCV has a writer for it. Files that are missing or not videos are refused.
+void videoFileSource() {
+    namespace fs = std::filesystem;
+    const StandardCameraModel camera(intrinsics(false));
+    constexpr int kFrames = 6;
+    constexpr double kFps = 25;
+    std::vector<Pose> truth;
+    std::vector<cv::Mat> frames;
+    for (int f = 0; f < kFrames; ++f) {
+        truth.push_back(makePose({-0.06 + 0.02 * f, 0.01, 0.5}, 20, -10, 15));
+        cv::Mat bgr;
+        cv::cvtColor(render({{7, truth.back()}}, camera), bgr, cv::COLOR_GRAY2BGR);
+        frames.push_back(bgr);
+    }
+    struct Format {
+        const char* name;
+        int api;
+        int fourcc;
+        bool required;
+        const char* reader;  // a backend to read with, or "" for the first that can
+    };
+    // OpenCV's own Motion JPEG reader times frames differently from the others, so it is tried
+    // by name, as well as with whichever backend comes first.
+    const int mjpg = cv::VideoWriter::fourcc('M', 'J', 'P', 'G');
+    const Format formats[] = {
+        {"arucotrack_test.avi", cv::CAP_OPENCV_MJPEG, mjpg, true, ""},
+        {"arucotrack_test.avi", cv::CAP_OPENCV_MJPEG, mjpg, true, "CV_MJPEG"},
+        {"arucotrack_test.mp4", cv::CAP_ANY, cv::VideoWriter::fourcc('a', 'v', 'c', '1'), false, ""},
+    };
+    for (const Format& format : formats) {
+        const fs::path path = fs::temp_directory_path() / format.name;
+        {
+            cv::VideoWriter writer(path.string(), format.api, format.fourcc, kFps,
+                                   {kWidth, kHeight});
+            CHECK(writer.isOpened() || !format.required);
+            if (!writer.isOpened()) {
+                std::printf("  %s: this OpenCV cannot write it, skipped\n", format.name);
+                continue;
+            }
+            for (const cv::Mat& f : frames) writer.write(f);
+        }
+        int count = 0;
+        double worstMm = 0;
+        {  // closed before the file is removed, which Windows refuses while it is open
+            VideoFileSource source(path.string(), format.reader);
+            CHECK(std::abs(source.framesPerSecond() - kFps) < 1e-6);
+            MarkerTracker tracker{TrackerConfig{}};
+            Frame frame;
+            while (source.grab(frame) == GrabResult::Ok) {
+                CHECK(frame.index == static_cast<std::uint64_t>(count));
+                CHECK(std::abs(frame.timestampSeconds - count / kFps) < 1e-6);
+                CHECK(frame.image.width == kWidth && frame.image.height == kHeight);
+                const auto found = tracker.process(frame.image, camera);
+                CHECK(found.size() == 1);
+                if (found.size() == 1 && count < kFrames)
+                    worstMm = std::max(worstMm, 1000 * distance(found[0].pose.position,
+                                                                truth[count].position));
+                ++count;
+            }
+            CHECK(source.grab(frame) == GrabResult::End);
+            std::printf("  %s read by %s: %d frames, positions at most %.2f mm off\n",
+                        format.name, source.backendName().c_str(), count, worstMm);
+        }
+        CHECK(count == kFrames);
+        CHECK(worstMm < 5);  // 1% of the distance, as the pose tests allow
+        fs::remove(path);
+    }
+
+    const fs::path dir = fs::temp_directory_path();
+    CHECK(throws<std::runtime_error>([&] { VideoFileSource s((dir / "arucotrack_missing.avi").string()); }));
+    const fs::path image = dir / "arucotrack_test_still.png";
+    cv::imwrite(image.string(), frames[0]);
+    CHECK(throws<std::runtime_error>([&] { VideoFileSource s(image.string()); }));
+    fs::remove(image);
+    const fs::path text = dir / "arucotrack_test_text.avi";
+    std::ofstream(text) << "not a video";
+    CHECK(throws<std::runtime_error>([&] { VideoFileSource s(text.string()); }));
+    CHECK(throws<std::runtime_error>([&] { VideoFileSource s(text.string(), "NO_SUCH_BACKEND"); }));
+    fs::remove(text);
+}
 #endif
 
 // The webcam waits out failed reads for its retry time, counted from the first failure since
@@ -1607,6 +1692,7 @@ int main(int argc, char** argv) {
         {"calibration_finds_lens", calibrationFindsLens},
 #ifdef ARUCOTRACK_TEST_IMAGE_SOURCE
         {"image_folder_source", imageFolderSource},
+        {"video_file_source", videoFileSource},
 #endif
     };
     int ran = 0;

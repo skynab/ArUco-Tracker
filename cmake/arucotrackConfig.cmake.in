@@ -1,5 +1,6 @@
 # Package for find_package(arucotrack). Targets: arucotrack::arucotrack and arucotrack::optitrack,
-# and, if the apps were built, the frame sources arucotrack::webcam and arucotrack::images.
+# and, if the apps were built, the frame sources arucotrack::webcam, arucotrack::images and
+# arucotrack::video.
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)

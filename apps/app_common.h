@@ -9,6 +9,7 @@
 #include "arucotrack/tracker.h"
 #include "calibration.h"
 #include "image_folder_source.h"
+#include "video_file_source.h"
 #include "webcam_source.h"
 
 namespace app {
@@ -37,10 +38,15 @@ inline const char* kSourceKeys =
     "{camera  | 0    | webcam index }"
     "{width   | 1280 | requested webcam width }"
     "{height  | 720  | requested webcam height }"
-    "{images  |      | read images from this folder instead of a webcam }";
+    "{images  |      | read images from this folder instead of a webcam }"
+    "{video   |      | read this video file instead of a webcam }";
 
 /// The only place the apps choose a camera. Add new sources here.
 inline std::unique_ptr<arucotrack::IFrameSource> makeSource(const cv::CommandLineParser& args) {
+    if (args.has("images") && args.has("video"))
+        throw std::runtime_error("give --images or --video, not both");
+    if (args.has("video"))
+        return std::make_unique<arucotrack::VideoFileSource>(args.get<std::string>("video"));
     if (args.has("images"))
         return std::make_unique<arucotrack::ImageFolderSource>(args.get<std::string>("images"));
     arucotrack::WebcamConfig config;

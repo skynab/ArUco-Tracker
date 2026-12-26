@@ -535,7 +535,7 @@ int main(int argc, char** argv) try {
             if (!row.keys.empty()) label(view, row.keys, {370, y}, 0.5, {160, 220, 255});
             y += 22;
         }
-        std::string state = controls.paused ? "PAUSED (space resumes)" : ended ? "END OF IMAGES (q quits)" : "";
+        std::string state = controls.paused ? "PAUSED (space resumes)" : ended ? "END OF FRAMES (q quits)" : "";
         if (!state.empty()) label(view, state, {20, y + 6}, 0.6, {80, 220, 255});
         if (!controls.showHelp) label(view, "h: help", {view.cols - 90, 30}, 0.5);
         if (controls.showHelp) {

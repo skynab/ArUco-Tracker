@@ -17,9 +17,10 @@ arucotrack_target_defaults(tracker_test)
 # The image folder source is built only with the apps, and so is its test.
 set(image_tests)
 if(TARGET arucotrack_images)
-  target_link_libraries(tracker_test PRIVATE arucotrack_images opencv_imgcodecs)
+  target_link_libraries(tracker_test PRIVATE
+    arucotrack_images arucotrack_video opencv_imgcodecs opencv_videoio)
   target_compile_definitions(tracker_test PRIVATE ARUCOTRACK_TEST_IMAGE_SOURCE)
-  set(image_tests image_folder_source)
+  set(image_tests image_folder_source video_file_source)
 endif()
 # One CTest entry each, so `ctest -j` runs them side by side.
 foreach(name

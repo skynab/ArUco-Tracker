@@ -1,6 +1,7 @@
 // Calibrates a camera from views of the ChArUco board written by `make_target --board`.
 
 #include <cstdio>
+#include <limits>
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
 
@@ -17,21 +18,27 @@ int main(int argc, char** argv) try {
     cv::CommandLineParser args(argc, argv,
                                std::string("{help h | | show this help }") + app::kSourceKeys +
                                    "{square-mm | 35         | measured board square side }"
+                                   "{video-step | 0.5       | with --video, the least time in seconds between views used }"
                                    "{out       | camera.yml | calibration file to write }");
     args.about("Calibrate a camera. Space captures a view, Enter finishes, Esc cancels.\n"
                "The window shades in green the parts of the image the captured views cover;\n"
                "fill the rest, edges and corners included. With --images, every image is used\n"
-               "and no window opens.");
+               "and no window opens; with --video, a frame every --video-step seconds.");
     if (args.has("help")) {
         args.printMessage();
         return 0;
     }
     const double squareMm = args.get<double>("square-mm");
     const auto out = args.get<std::string>("out");
-    const bool interactive = !args.has("images");
+    const bool fromVideo = args.has("video");
+    const double videoStep = args.get<double>("video-step");
+    const bool interactive = !args.has("images") && !fromVideo;
     const auto source = app::makeSource(args);
     app::checkArgs(args);
     if (squareMm <= 0) throw std::runtime_error("the square size must be positive");
+    if (!(videoStep >= 0)) throw std::runtime_error("the video step cannot be negative");
+    // When the last view came from the video; none yet.
+    double lastViewSeconds = -std::numeric_limits<double>::infinity();
 
     const cv::aruco::CharucoDetector detector(app::makeBoard(squareMm / 1000));
     std::vector<app::CalibrationView> views;
@@ -50,7 +57,9 @@ int main(int argc, char** argv) try {
         if (size != image.size()) throw std::runtime_error("the image size changed");
         const app::BoardDetection board = app::detectBoard(detector, image);
 
-        bool capture = !interactive;
+        // Frames of a video close together are nearly the same view.
+        bool capture =
+            !interactive && (!fromVideo || frame.timestampSeconds - lastViewSeconds >= videoStep);
         if (interactive) {
             cv::Mat preview;
             if (image.channels() == 1)
@@ -80,8 +89,13 @@ int main(int argc, char** argv) try {
         }
         if (capture && board.usable) {
             views.push_back(board.view);
-            std::printf("view %zu: %zu corners\n", views.size(), board.view.object.size());
-        } else if (capture) {
+            lastViewSeconds = frame.timestampSeconds;
+            if (fromVideo)
+                std::printf("view %zu at %.2f s: %zu corners\n", views.size(),
+                            frame.timestampSeconds, board.view.object.size());
+            else
+                std::printf("view %zu: %zu corners\n", views.size(), board.view.object.size());
+        } else if (capture && !fromVideo) {  // a video often shows no board for a while
             std::printf("frame %llu skipped: too little of the board is visible\n",
                         static_cast<unsigned long long>(frame.index));
         }

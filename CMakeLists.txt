@@ -86,12 +86,14 @@ if(ARUCOTRACK_INSTALL)
           DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/arucotrack/optitrack)
   # The frame sources are built only with the apps.
   if(ARUCOTRACK_BUILD_APPS)
-    list(APPEND libraries arucotrack_webcam arucotrack_images)
+    list(APPEND libraries arucotrack_webcam arucotrack_images arucotrack_video)
     list(APPEND opencv_components imgcodecs videoio)
     install(FILES sources/webcam/webcam_source.h
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/arucotrack/webcam)
     install(FILES sources/images/image_folder_source.h
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/arucotrack/images)
+    install(FILES sources/video/video_file_source.h
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/arucotrack/video)
   endif()
   # So that Debug and Release builds can be installed to the same prefix.
   set_target_properties(${libraries} PROPERTIES DEBUG_POSTFIX d)

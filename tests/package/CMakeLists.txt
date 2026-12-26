@@ -7,4 +7,5 @@ find_package(arucotrack 0.1 REQUIRED)
 
 add_executable(package_test main.cpp)
 target_link_libraries(package_test PRIVATE
-  arucotrack::arucotrack arucotrack::optitrack arucotrack::webcam arucotrack::images)
+  arucotrack::arucotrack arucotrack::optitrack arucotrack::webcam arucotrack::images
+  arucotrack::video)

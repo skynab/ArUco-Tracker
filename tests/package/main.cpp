@@ -8,6 +8,7 @@
 #include "arucotrack/tracker.h"
 #include "image_folder_source.h"
 #include "optitrack_camera_model.h"
+#include "video_file_source.h"
 #include "webcam_source.h"
 
 int main(int argc, char**) {
@@ -29,6 +30,13 @@ int main(int argc, char**) {
     try {
         ImageFolderSource images("no-such-folder");
         std::printf("FAIL: opened a folder that does not exist\n");
+        return 1;
+    } catch (const std::runtime_error&) {
+    }
+
+    try {
+        VideoFileSource video("no-such-video.mp4");
+        std::printf("FAIL: opened a video that does not exist\n");
         return 1;
     } catch (const std::runtime_error&) {
     }

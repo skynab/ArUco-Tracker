@@ -30,3 +30,7 @@ endif()
 arucotrack_source(images images/image_folder_source.cpp)
 target_include_directories(arucotrack_images PRIVATE ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(arucotrack_images PRIVATE opencv_core opencv_imgcodecs)
+
+arucotrack_source(video video/video_file_source.cpp)
+target_include_directories(arucotrack_video PRIVATE ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(arucotrack_video PRIVATE opencv_core opencv_videoio)
