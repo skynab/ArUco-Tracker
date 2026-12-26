@@ -89,6 +89,28 @@ jobs:
           grep -q '^0,0.0000,7,' log.txt
           grep -q '^0,0.0000,4,.*,body' log.txt
 
+      # Runs the tests again with AddressSanitizer, which stops at the first memory error. It
+      # slows the tests' ray tracer tenfold, so the four that ray-trace dozens of frames, and
+      # cover code that the others cover too, are left out: about 3 minutes instead of 7.
+      - name: Test with AddressSanitizer
+        run: |
+          set -o pipefail
+          {
+            cmake -S . -B build-asan -A x64 -DARUCOTRACK_SANITIZE=ON \
+              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+            cmake --build build-asan --config Release --parallel
+            # The sanitizer's runtime DLL sits next to the compiler that built the tests, which a
+            # Visual Studio build records here rather than in CMakeCache.txt. Without the DLL a
+            # test cannot start, so check for it, and time out rather than wait.
+            compiler=$(sed -n 's/^set(CMAKE_CXX_COMPILER "\(.*\)")$/\1/p' \
+              build-asan/CMakeFiles/*/CMakeCXXCompiler.cmake | head -n 1)
+            bin=$(cygpath -u "$(dirname "$compiler")")
+            test -f "$bin/clang_rt.asan_dynamic-x86_64.dll"
+            export PATH="$bin:$PATH"
+            ctest --test-dir build-asan -C Release -j 4 --timeout 600 --output-on-failure \
+              -E 'ambiguity|history_prevents_flips|recovers_blurred_markers'
+          } 2>&1 | tee log.txt
+
       # Builds a separate project against the installed package, with the OpenCV built above.
       - name: Check the installed package
         run: |

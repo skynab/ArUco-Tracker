@@ -8,6 +8,38 @@
 #include <vector>
 
 namespace arucotrack {
+namespace {
+
+bool isDigit(char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; }
+
+// Name order, with each run of digits compared by its value, so that frame_2 comes before
+// frame_10, as it would in a file browser.
+bool naturalLess(const std::string& a, const std::string& b) {
+    std::size_t i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (!isDigit(a[i]) || !isDigit(b[j])) {
+            if (a[i] != b[j]) return a[i] < b[j];
+            ++i;
+            ++j;
+            continue;
+        }
+        std::size_t endA = i, endB = j;
+        while (endA < a.size() && isDigit(a[endA])) ++endA;
+        while (endB < b.size() && isDigit(b[endB])) ++endB;
+        std::size_t startA = i, startB = j;  // past leading zeros
+        while (startA + 1 < endA && a[startA] == '0') ++startA;
+        while (startB + 1 < endB && b[startB] == '0') ++startB;
+        if (endA - startA != endB - startB) return endA - startA < endB - startB;
+        if (const int c = a.compare(startA, endA - startA, b, startB, endB - startB); c != 0)
+            return c < 0;
+        i = endA;
+        j = endB;
+    }
+    if (a.size() - i != b.size() - j) return a.size() - i < b.size() - j;
+    return a < b;  // the same but for leading zeros
+}
+
+}  // namespace
 
 struct ImageFolderSource::Impl {
     std::vector<std::string> paths;
@@ -30,7 +62,7 @@ ImageFolderSource::ImageFolderSource(const std::string& folder, double framesPer
     }
     if (error) throw std::runtime_error("cannot read folder " + folder + ": " + error.message());
     if (impl_->paths.empty()) throw std::runtime_error("no images in folder " + folder);
-    std::sort(impl_->paths.begin(), impl_->paths.end());
+    std::sort(impl_->paths.begin(), impl_->paths.end(), naturalLess);
 }
 
 ImageFolderSource::~ImageFolderSource() = default;

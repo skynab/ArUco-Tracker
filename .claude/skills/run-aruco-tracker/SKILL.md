@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 29, and with
+Then run the tests, which use ray-traced images and need no camera. There are 30, and with
 `-j 4` they take 30 to 45 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
 ray-trace 36 frames each:
 
@@ -57,6 +57,24 @@ cmake -S tests/package -B build-package -A x64 \
   -DVCPKG_INSTALLED_DIR="$(pwd -W)/build/vcpkg_installed" -DCMAKE_PREFIX_PATH="$(pwd -W)/install"
 cmake --build build-package --config Release && build-package/Release/package_test.exe
 ```
+
+To look for memory errors, as CI does, build a second folder with AddressSanitizer: the same
+configure as `build.sh` plus `-DARUCOTRACK_SANITIZE=ON`, in `build-asan`. Its first configure
+took 5 minutes here, most of it vcpkg restoring OpenCV. The tests need the sanitizer's DLL,
+`clang_rt.asan_dynamic-x86_64.dll`, from the folder of the `cl.exe` that built them. A Visual
+Studio build records that path in `build-asan/CMakeFiles/<version>/CMakeCXXCompiler.cmake`, not
+in `CMakeCache.txt`. Without the DLL on `PATH` every test hangs at start, waiting on a "DLL not
+found" dialog, so always pass `--timeout`:
+
+```bash
+compiler=$(sed -n 's/^set(CMAKE_CXX_COMPILER "\(.*\)")$/\1/p' build-asan/CMakeFiles/*/CMakeCXXCompiler.cmake | head -n 1)
+export PATH="$(cygpath -u "$(dirname "$compiler")"):$PATH"
+ctest --test-dir build-asan -C Release -j 4 --timeout 600 --output-on-failure
+```
+
+All 30 tests passed under it, in 7 minutes rather than 35 seconds: the sanitizer slows the
+tests' ray tracer tenfold. CI leaves out the four slowest (`-E
+'ambiguity|history_prevents_flips|recovers_blurred_markers'`), about 3 minutes.
 
 ## 2. Drive it without a camera
 
@@ -107,7 +125,8 @@ track that folder with the same `--dict`; a different type finds nothing.
 
 Webcam and image options shared by `track_demo` and `calibrate`: `--camera=<index>` (default 0),
 `--width=` and `--height=` (default 1280x720), `--images=<folder>` of PNG, JPEG or BMP files read
-in name order at 30 frames per second of timestamps.
+in name order, numbers by value (`frame_2` before `frame_10`), at 30 frames per second of
+timestamps.
 
 ### Live webcam
 

@@ -13,6 +13,13 @@ target_link_libraries(tracker_test PRIVATE
   arucotrack::arucotrack arucotrack_optitrack
   opencv_core opencv_imgproc opencv_calib3d opencv_objdetect)
 arucotrack_target_defaults(tracker_test)
+# The image folder source is built only with the apps, and so is its test.
+set(image_tests)
+if(TARGET arucotrack_images)
+  target_link_libraries(tracker_test PRIVATE arucotrack_images opencv_imgcodecs)
+  target_compile_definitions(tracker_test PRIVATE ARUCOTRACK_TEST_IMAGE_SOURCE)
+  set(image_tests image_folder_source)
+endif()
 # One CTest entry each, so `ctest -j` runs them side by side.
 foreach(name
     pinhole_poses distorted_poses optitrack_poses optitrack_formula mcal_files camera_model_formula
@@ -20,6 +27,7 @@ foreach(name
     calibration_files invalid_input all_dictionaries recovers_blurred_markers
     webcam_read_retry flat_body_poses book_body_poses flat_body_ambiguity book_body_ambiguity
     body_from_some_markers body_ignores_outliers body_through_blur body_config_and_files
-    smoothing_reduces_jitter smoothing_follows_motion pose_smoother calibration_finds_lens)
+    smoothing_reduces_jitter smoothing_follows_motion pose_smoother calibration_finds_lens
+    ${image_tests})
   add_test(NAME ${name} COMMAND tracker_test ${name})
 endforeach()

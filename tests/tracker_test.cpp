@@ -18,6 +18,11 @@
 #include "dictionary.h"
 #include "optitrack_camera_model.h"
 #include "read_retry.h"
+#ifdef ARUCOTRACK_TEST_IMAGE_SOURCE
+#include <opencv2/imgcodecs.hpp>
+
+#include "image_folder_source.h"
+#endif
 
 using namespace arucotrack;
 
@@ -1181,6 +1186,53 @@ void calibrationFindsLens() {
     }));
 }
 
+#ifdef ARUCOTRACK_TEST_IMAGE_SOURCE
+// Plays a folder's images in name order, numbers by value, at the given rate, and passes over
+// other files. Refuses a folder without images, and an image it cannot decode.
+void imageFolderSource() {
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::temp_directory_path() / "arucotrack_test_frames";
+    fs::remove_all(folder);
+    fs::create_directories(folder);
+    // Written out of order. In plain text order frame_002 would come first and frame_9 last.
+    const std::pair<const char*, int> files[] = {
+        {"frame_10.png", 40}, {"frame_9.jpg", 30}, {"frame_002.png", 20}, {"frame_1.BMP", 10}};
+    for (const auto& [name, value] : files)
+        cv::imwrite((folder / name).string(), cv::Mat(30, 40, CV_8UC3, cv::Scalar::all(value)));
+    std::ofstream(folder / "notes.txt") << "not an image";
+
+    ImageFolderSource source(folder.string(), 10);
+    Frame frame;
+    std::vector<int> values;
+    std::vector<double> times;
+    std::vector<std::uint64_t> indices;
+    while (source.grab(frame) == GrabResult::Ok) {
+        CHECK(frame.image.format == PixelFormat::Bgr8);
+        CHECK(frame.image.width == 40 && frame.image.height == 30);
+        values.push_back(frame.image.data[0]);
+        times.push_back(frame.timestampSeconds);
+        indices.push_back(frame.index);
+    }
+    CHECK(source.grab(frame) == GrabResult::End);
+    CHECK(values.size() == 4);
+    for (std::size_t k = 0; k < values.size(); ++k) {
+        CHECK(std::abs(values[k] - 10 * static_cast<int>(k + 1)) <= 2);  // JPEG may shift one
+        CHECK(std::abs(times[k] - 0.1 * static_cast<double>(k)) < 1e-12);
+        CHECK(indices[k] == k);
+    }
+
+    CHECK(throws<std::runtime_error>([&] { ImageFolderSource s((folder / "missing").string()); }));
+    fs::create_directories(folder / "empty");
+    std::ofstream(folder / "empty" / "readme.txt") << "no images here";
+    CHECK(throws<std::runtime_error>([&] { ImageFolderSource s((folder / "empty").string()); }));
+    fs::create_directories(folder / "broken");
+    std::ofstream(folder / "broken" / "frame.png") << "not a PNG";
+    ImageFolderSource broken((folder / "broken").string());
+    CHECK(throws<std::runtime_error>([&] { broken.grab(frame); }));
+    fs::remove_all(folder);
+}
+#endif
+
 // The webcam waits out failed reads for its retry time, counted from the first failure since
 // the last good read, so a long pause between reads does not count. A limit of 0 ends at once.
 void webcamReadRetry() {
@@ -1233,6 +1285,9 @@ int main(int argc, char** argv) {
         {"smoothing_follows_motion", smoothingFollowsMotion},
         {"pose_smoother", poseSmoother},
         {"calibration_finds_lens", calibrationFindsLens},
+#ifdef ARUCOTRACK_TEST_IMAGE_SOURCE
+        {"image_folder_source", imageFolderSource},
+#endif
     };
     int ran = 0;
     for (const auto& [name, test] : tests) {

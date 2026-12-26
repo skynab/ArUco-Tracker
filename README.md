@@ -26,6 +26,11 @@ FFmpeg or Qt:
 cmake -S . -B build-vcpkg -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 ```
 
+To look for memory errors, configure another build folder with `-DARUCOTRACK_SANITIZE=ON`, which
+adds AddressSanitizer, and with GCC or Clang also UBSan, to everything this project compiles; CI
+runs the tests that way too. With Visual Studio, the folder of `cl.exe` must be on `PATH` when the
+programs run, for the sanitizer's DLL.
+
 ## Try it
 
 1. Make the targets, print them without page scaling, and measure them.
@@ -296,8 +301,9 @@ the vcpkg build of OpenCV 4.14. The vcpkg build links OpenCV, libjpeg-turbo, lib
 statically, and otherwise only macOS system libraries. vcpkg puts each licence in
 `vcpkg_installed/<triplet>/share/<package>/copyright`.
 
-GitHub Actions builds the vcpkg version on Windows (x64), runs the tests, checks that the apps
-start, and builds a separate project against the installed package, on every push to `dev`.
+GitHub Actions builds the vcpkg version on Windows (x64), runs the tests, also with
+AddressSanitizer, checks that the apps start, and builds a separate project against the
+installed package, on every push to `dev`.
 
 A live webcam has been tried only on Windows, with a Logitech BRIO. Media Foundation's hardware
 transforms made it hang on opening, so the webcam source turns them off on Windows unless

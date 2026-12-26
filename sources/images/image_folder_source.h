@@ -7,7 +7,8 @@
 
 namespace arucotrack {
 
-/// Plays back the PNG, JPEG and BMP files in a folder, in name order.
+/// Plays back the PNG, JPEG and BMP files in a folder, in name order with numbers compared by
+/// value, so that frame_2.png comes before frame_10.png.
 class ImageFolderSource final : public IFrameSource {
 public:
     /// Throws std::runtime_error if the folder is unreadable or has no images.
