@@ -297,18 +297,27 @@ for one to ten markers. Add `--threads=1` for single-threaded times, which were 
 | 1920x1080 | 8-10 ms | 14-16 ms |
 | 2048x2048 | 18-19 ms | 26-28 ms |
 
-Nearly all of that is OpenCV finding the markers; working out the pose takes about 0.3 ms
-more per marker. When no marker will be small in the image, `TrackerConfig::minMarkerSidePx` (or
+Those were measured before the tracker refined poses itself, in place of OpenCV's
+`solvePnPRefineLM`; on an Intel Core i7-7700 with 4 threads, that took 2.5 to 4 ms off frames
+with ten markers.
+
+Nearly all of the time is OpenCV finding the markers. Working out a marker's pose takes a few
+hundredths of a millisecond more: IPPE gives its two possible poses, and the tracker refines each
+to the best fit of the corners in about 2.5 microseconds, where `solvePnPRefineLM` took about 90.
+In the tests it ended where `solvePnPRefineLM` does when run to the end; with its usual limit of
+20 steps, `solvePnPRefineLM` stopped once in 1,500 refinements, 5.5 degrees short of the best fit.
+
+When no marker will be small in the image, `TrackerConfig::minMarkerSidePx` (or
 `--min-side` in `track_demo` and `benchmark`) has OpenCV look for markers in a shrunk copy of the
 image, so that a marker that size becomes 40 pixels across. On an Intel Core i7-7700 with 4
-threads, `benchmark --min-side=64` (its markers are 90 pixels across) halved the times, with
-every marker still found:
+threads, `benchmark --min-side=64` (its markers are 90 pixels across) about halved the times,
+with every marker still found:
 
 | Image, cluttered background | Every size | From 64 px |
 |---|---|---|
-| 1280x720, 1 and 10 markers | 8.6 and 11.4 ms | 5.0 and 7.6 ms |
-| 1920x1080, 1 and 10 markers | 18.6 and 22.0 ms | 8.6 and 10.8 ms |
-| 2048x2048, 1 and 10 markers | 34.5 and 37.6 ms | 15.4 and 18.2 ms |
+| 1280x720, 1 and 10 markers | 8.1 and 9.1 ms | 4.9 and 4.5 ms |
+| 1920x1080, 1 and 10 markers | 17.4 and 18.4 ms | 7.8 and 8.2 ms |
+| 2048x2048, 1 and 10 markers | 32.3 and 33.7 ms | 14.2 and 15.4 ms |
 
 In the ray-traced tests the poses were as accurate as at full size, within 0.13 mm, and recovery
 still followed blurred markers. Markers smaller than the setting may be missed. Below 58 pixels

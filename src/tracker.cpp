@@ -14,6 +14,7 @@
 #include <unordered_set>
 
 #include "dictionary.h"
+#include "refine_pose.h"
 #include "rotation.h"
 
 namespace arucotrack {
@@ -38,34 +39,33 @@ cv::Mat wrap(const ImageView& image) {
 
 Quaternion toQuaternion(const cv::Vec3d& rvec) { return fromRotationVector({rvec[0], rvec[1], rvec[2]}); }
 
-cv::Vec3d toRotationVector(const Quaternion& q) {
-    const Vec3 v = rotationVector(q);
-    return {v.x, v.y, v.z};
-}
-
 // Corner order matches both ArucoDetector's output and SOLVEPNP_IPPE_SQUARE.
 std::array<cv::Point3d, 4> markerCorners(double size) {
     const double h = size / 2;
     return {{{-h, h, 0}, {h, h, 0}, {h, -h, 0}, {-h, -h, 0}}};
 }
 
-// Turns a pose that solvePnP found in normalised coordinates into a candidate with its RMS
-// error in pixels, or nothing if it is not finite or puts a point behind the camera.
-std::optional<Candidate> evaluate(const cv::Mat& rvec, const cv::Mat& tvec,
-                                  const std::vector<cv::Point3d>& object,
-                                  const std::vector<cv::Point2d>& normalized, double focalPx) {
-    const cv::Vec3d r(rvec.ptr<double>()), t(tvec.ptr<double>());
-    if (!std::isfinite(cv::norm(r)) || !std::isfinite(cv::norm(t))) return std::nullopt;
-    Candidate c;
-    c.pose = {{t[0], t[1], t[2]}, toQuaternion(r)};
+// Points in a pose's frame and where they are seen, in normalised coordinates.
+struct PointMatches {
+    std::vector<Vec3> object;
+    std::vector<ImagePoint> image;
+};
+
+// Refines a starting pose to the least-squares fit of all the points, and gives its RMS error
+// in pixels; nothing if it is not finite or puts a point behind the camera.
+std::optional<Candidate> refine(const Pose& start, const PointMatches& points, double focalPx) {
+    const auto pose = refinePose(start, points.object.data(), points.image.data(),
+                                 points.object.size());
+    if (!pose) return std::nullopt;
+    Candidate c{*pose, 0};
     double sum = 0;
-    for (std::size_t k = 0; k < object.size(); ++k) {
-        const Vec3 p = transform(c.pose, {object[k].x, object[k].y, object[k].z});
+    for (std::size_t k = 0; k < points.object.size(); ++k) {
+        const Vec3 p = transform(c.pose, points.object[k]);
         if (p.z <= 0) return std::nullopt;
-        const double dx = p.x / p.z - normalized[k].x, dy = p.y / p.z - normalized[k].y;
+        const double dx = p.x / p.z - points.image[k].x, dy = p.y / p.z - points.image[k].y;
         sum += dx * dx + dy * dy;
     }
-    c.errorPx = std::sqrt(sum / static_cast<double>(object.size())) * focalPx;
+    c.errorPx = std::sqrt(sum / static_cast<double>(points.object.size())) * focalPx;
     return c;
 }
 
@@ -91,6 +91,12 @@ std::vector<Candidate> solve(const Corners& normalized, double markerSize, doubl
     const std::vector<cv::Point2d> imagePoints(normalized.begin(), normalized.end());
     const cv::Matx33d identity = cv::Matx33d::eye();
 
+    PointMatches points;
+    for (int k = 0; k < 4; ++k) {
+        points.object.push_back({object[k].x, object[k].y, object[k].z});
+        points.image.push_back({normalized[k].x, normalized[k].y});
+    }
+
     std::vector<Candidate> candidates;
     // A fallback solution that one of IPPE's already is would make the marker look ambiguous.
     const auto add = [&](cv::SolvePnPMethod method, bool skipKnown) {
@@ -98,10 +104,10 @@ std::vector<Candidate> solve(const Corners& normalized, double markerSize, doubl
         cv::solvePnPGeneric(objectPoints, imagePoints, identity, cv::noArray(), rvecs, tvecs, false,
                             method);
         for (std::size_t i = 0; i < rvecs.size(); ++i) {
+            const cv::Vec3d r(rvecs[i].ptr<double>()), t(tvecs[i].ptr<double>());
+            if (!std::isfinite(cv::norm(r)) || !std::isfinite(cv::norm(t))) continue;
             // Refine to the actual reprojection minimum.
-            cv::solvePnPRefineLM(objectPoints, imagePoints, identity, cv::noArray(), rvecs[i],
-                                 tvecs[i]);
-            const auto c = evaluate(rvecs[i], tvecs[i], objectPoints, imagePoints, focalPx);
+            const auto c = refine({{t[0], t[1], t[2]}, toQuaternion(r)}, points, focalPx);
             if (!c) continue;
             if (skipKnown && std::any_of(candidates.begin(), candidates.end(), [&](const Candidate& d) {
                     return samePose(c->pose, d.pose);
@@ -114,15 +120,6 @@ std::vector<Candidate> solve(const Corners& normalized, double markerSize, doubl
     add(cv::SOLVEPNP_IPPE_SQUARE, false);
     if (candidates.empty() || candidates[0].errorPx > kFallbackPx) add(cv::SOLVEPNP_SQPNP, true);
     return candidates;
-}
-
-// Refines a starting pose to the least-squares fit of all the points.
-std::optional<Candidate> refine(const Pose& start, const std::vector<cv::Point3d>& object,
-                                const std::vector<cv::Point2d>& normalized, double focalPx) {
-    cv::Mat rvec(toRotationVector(start.rotation), true);
-    cv::Mat tvec(cv::Vec3d(start.position.x, start.position.y, start.position.z), true);
-    cv::solvePnPRefineLM(object, normalized, cv::Matx33d::eye(), cv::noArray(), rvec, tvec);
-    return evaluate(rvec, tvec, object, normalized, focalPx);
 }
 
 // Copies the bodies with their rotations normalised; throws if they are inconsistent.
@@ -514,13 +511,14 @@ void MarkerTracker::Impl::solveBodies(std::vector<MarkerObservation>& observatio
             return std::count(fit.begin(), fit.end(), true);
         };
         const auto points = [&](const std::vector<bool>& fit) {
-            std::pair<std::vector<cv::Point3d>, std::vector<cv::Point2d>> p;
+            PointMatches p;
             for (std::size_t i = 0; i < members.size(); ++i)
-                if (fit[i]) {
-                    p.first.insert(p.first.end(), members[i].object.begin(), members[i].object.end());
-                    p.second.insert(p.second.end(), members[i].normalized.begin(),
-                                    members[i].normalized.end());
-                }
+                if (fit[i])
+                    for (int k = 0; k < 4; ++k) {
+                        const cv::Point3d& o = members[i].object[k];
+                        p.object.push_back({o.x, o.y, o.z});
+                        p.image.push_back({members[i].normalized[k].x, members[i].normalized[k].y});
+                    }
             return p;
         };
 
@@ -570,8 +568,7 @@ void MarkerTracker::Impl::solveBodies(std::vector<MarkerObservation>& observatio
         // A start from one small marker can put the far side of a large body well off, so
         // markers that fit the refined pose join in, until no more do.
         for (int round = 0; round < 3; ++round) {
-            const auto [object, normalized] = points(fit);
-            const auto refined = refine(start, object, normalized, focalPx);
+            const auto refined = refine(start, points(fit), focalPx);
             if (!refined) break;
             const auto again = fitting(refined->pose);
             if (count(again) < count(fit)) break;
@@ -586,7 +583,7 @@ void MarkerTracker::Impl::solveBodies(std::vector<MarkerObservation>& observatio
         for (std::size_t i = 0; i < members.size(); ++i)
             if (fit[i]) fitted.push_back(members[i]);
         members = std::move(fitted);
-        const auto [object, normalized] = points(std::vector<bool>(members.size(), true));
+        const PointMatches all = points(std::vector<bool>(members.size(), true));
 
         // Refined over the corners of the markers that fit, the starts end in the best fit, and
         // for a body that is still ambiguous, also in the other one.
@@ -594,10 +591,10 @@ void MarkerTracker::Impl::solveBodies(std::vector<MarkerObservation>& observatio
         for (const Member& m : members) {
             const Pose toBody = inverse(*m.place);
             const MarkerObservation& o = *m.observation;
-            if (auto c = refine(compose(o.pose, toBody), object, normalized, focalPx))
+            if (auto c = refine(compose(o.pose, toBody), all, focalPx))
                 candidates.push_back(*c);
             if (o.alternatePose)
-                if (auto c = refine(compose(*o.alternatePose, toBody), object, normalized, focalPx))
+                if (auto c = refine(compose(*o.alternatePose, toBody), all, focalPx))
                     candidates.push_back(*c);
         }
         if (candidates.empty()) continue;

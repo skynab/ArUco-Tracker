@@ -3,12 +3,15 @@
 #include "arucotrack/tracker.h"
 #include "arucotrack/smoothing.h"
 
+#include <chrono>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/objdetect/aruco_detector.hpp>
 #include <stdexcept>
@@ -20,6 +23,8 @@
 #include "dictionary.h"
 #include "optitrack_camera_model.h"
 #include "read_retry.h"
+#include "refine_pose.h"
+#include "rotation.h"
 #ifdef ARUCOTRACK_TEST_IMAGE_SOURCE
 #include <opencv2/imgcodecs.hpp>
 
@@ -998,6 +1003,113 @@ void bodyConfigAndFiles() {
 }
 
 // A pose with Gaussian noise: in metres on each axis, and in degrees about a random axis.
+Pose noisy(const Pose& truth, double positionSigma, double rotationSigmaDeg, cv::RNG& rng);
+
+// The refinement that replaced OpenCV's solvePnPRefineLM ends where it does, from the same start:
+// for a marker's four corners from each of IPPE's two poses, as the tracker starts, and for two
+// markers at an angle, as on a body, from a pose a few degrees off. (From such a start, a marker
+// far enough away to look nearly flat can end in either of its two fits.)
+void poseRefinement() {
+    cv::RNG rng(11);
+    constexpr double kFocalPx = 1000, kNoisePx = 0.3;
+    const double h = kSize / 2;
+    double worstPosition = 0, worstAngle = 0, worstCostRatio = 0, oursSeconds = 0, cvSeconds = 0;
+    int trials = 0;
+    for (int markers = 1; markers <= 2; ++markers) {
+        std::vector<Vec3> object = {{-h, h, 0}, {h, h, 0}, {h, -h, 0}, {-h, -h, 0}};
+        if (markers == 2) {
+            const double x = h + 0.01, z = -0.01;
+            object.insert(object.end(),
+                          {{x, h, z}, {x, h, z - 2 * h}, {x, -h, z - 2 * h}, {x, -h, z}});
+        }
+        std::vector<cv::Point3d> objectCv;
+        for (const Vec3& o : object) objectCv.emplace_back(o.x, o.y, o.z);
+        for (int trial = 0; trial < 500; ++trial) {
+            const double z = rng.uniform(0.2, 2.0);
+            const Pose truth = makePose({rng.uniform(-0.3, 0.3) * z, rng.uniform(-0.2, 0.2) * z, z},
+                                        rng.uniform(-60.0, 60.0), rng.uniform(-60.0, 60.0),
+                                        rng.uniform(-180.0, 180.0));
+            std::vector<ImagePoint> image;
+            std::vector<cv::Point2d> imageCv;
+            for (const Vec3& o : object) {
+                const Vec3 p = transform(truth, o);
+                image.push_back({p.x / p.z + rng.gaussian(kNoisePx / kFocalPx),
+                                 p.y / p.z + rng.gaussian(kNoisePx / kFocalPx)});
+                imageCv.emplace_back(image.back().x, image.back().y);
+            }
+            std::vector<Pose> starts;
+            if (markers == 1) {
+                std::vector<cv::Mat> rvecs, tvecs;
+                cv::solvePnPGeneric(objectCv, imageCv, cv::Matx33d::eye(), cv::noArray(), rvecs,
+                                    tvecs, false, cv::SOLVEPNP_IPPE_SQUARE);
+                for (std::size_t i = 0; i < rvecs.size(); ++i)
+                    starts.push_back({{tvecs[i].at<double>(0), tvecs[i].at<double>(1),
+                                       tvecs[i].at<double>(2)},
+                                      fromRotationVector({rvecs[i].at<double>(0),
+                                                          rvecs[i].at<double>(1),
+                                                          rvecs[i].at<double>(2)})});
+                CHECK(starts.size() == 2);
+            } else {
+                starts.push_back(noisy(truth, 0.02 * z, 5, rng));
+            }
+            for (const Pose& start : starts) {
+                auto t0 = std::chrono::steady_clock::now();
+                const auto ours = refinePose(start, object.data(), image.data(), object.size());
+                auto t1 = std::chrono::steady_clock::now();
+                oursSeconds += std::chrono::duration<double>(t1 - t0).count();
+                CHECK(ours.has_value());
+                if (!ours) continue;
+
+                // OpenCV's, timed as the tracker called it, and compared run to the end: its
+                // usual 20 iterations can stop short, several degrees from the minimum.
+                const auto openCv = [&](const cv::TermCriteria& criteria) {
+                    const Vec3 r = rotationVector(start.rotation);
+                    const Vec3& t = start.position;
+                    cv::Mat rvec(cv::Vec3d(r.x, r.y, r.z), true), tvec(cv::Vec3d(t.x, t.y, t.z), true);
+                    cv::solvePnPRefineLM(objectCv, imageCv, cv::Matx33d::eye(), cv::noArray(), rvec,
+                                         tvec, criteria);
+                    return Pose{{tvec.at<double>(0), tvec.at<double>(1), tvec.at<double>(2)},
+                                fromRotationVector({rvec.at<double>(0), rvec.at<double>(1),
+                                                    rvec.at<double>(2)})};
+                };
+                t0 = std::chrono::steady_clock::now();
+                openCv(cv::TermCriteria(cv::TermCriteria::EPS + cv::TermCriteria::COUNT, 20,
+                                        FLT_EPSILON));
+                t1 = std::chrono::steady_clock::now();
+                cvSeconds += std::chrono::duration<double>(t1 - t0).count();
+                const Pose theirs = openCv(
+                    cv::TermCriteria(cv::TermCriteria::EPS + cv::TermCriteria::COUNT, 1000, 1e-15));
+
+                const auto cost = [&](const Pose& pose) {
+                    double sum = 0;
+                    for (std::size_t k = 0; k < object.size(); ++k) {
+                        const Vec3 p = transform(pose, object[k]);
+                        sum += std::pow(p.x / p.z - image[k].x, 2) + std::pow(p.y / p.z - image[k].y, 2);
+                    }
+                    return sum;
+                };
+                worstCostRatio = std::max(worstCostRatio, cost(*ours) / cost(theirs));
+                worstPosition = std::max(worstPosition, distance(ours->position, theirs.position) / z);
+                worstAngle = std::max(worstAngle, degrees(angleBetween(ours->rotation, theirs.rotation)));
+                ++trials;
+            }
+        }
+    }
+    std::printf("  %d starts: worst cost %.12f of OpenCV's, positions %.2g of the distance apart, "
+                "rotations %.2g deg; %.2f us a call, OpenCV %.2f us\n",
+                trials, worstCostRatio, worstPosition, worstAngle, 1e6 * oursSeconds / trials,
+                1e6 * cvSeconds / trials);
+    CHECK(trials == 1500);
+    CHECK(worstCostRatio < 1 + 1e-9);
+    CHECK(worstPosition < 1e-6);
+    CHECK(worstAngle < 1e-4);
+
+    // Starts with a point behind the camera are refused.
+    const Vec3 corners[4] = {{-h, h, 0}, {h, h, 0}, {h, -h, 0}, {-h, -h, 0}};
+    const ImagePoint seen[4] = {};
+    CHECK(!refinePose(makePose({0, 0, 0.01}, 80, 0, 0), corners, seen, 4));
+}
+
 Pose noisy(const Pose& truth, double positionSigma, double rotationSigmaDeg, cv::RNG& rng) {
     const Vec3& p = truth.position;
     Vec3 axis{rng.gaussian(1), rng.gaussian(1), rng.gaussian(1)};
@@ -1392,6 +1504,7 @@ int main(int argc, char** argv) {
         {"webcam_read_retry", webcamReadRetry},
         {"webcam_capture_clock", webcamCaptureClock},
         {"smallest_marker_side", smallestMarkerSide},
+        {"pose_refinement", poseRefinement},
         {"flat_body_poses", flatBodyPoses},
         {"book_body_poses", bookBodyPoses},
         {"flat_body_ambiguity", flatBodyAmbiguity},

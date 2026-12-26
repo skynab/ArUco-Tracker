@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 32, and with
+Then run the tests, which use ray-traced images and need no camera. There are 33, and with
 `-j 4` they take 30 to 45 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
 ray-trace 36 frames each:
 
@@ -205,6 +205,10 @@ camera's, or `track_demo` stops with an error naming both sizes.
   1/sqrt(2) of its size, and the outlines it could not decode come back in the shrunk image's
   pixels, which `process()` in `src/tracker.cpp` scales back. If OpenCV now scales them itself,
   recovery with the setting on finds nothing; remove the scaling.
+- **`pose_refinement` fails:** it checks `refinePose` in `src/refine_pose.cpp`, which replaced
+  OpenCV's `solvePnPRefineLM`, against `solvePnPRefineLM` run to the end. A worse cost means the
+  refinement stops early or its Jacobian is wrong; poses apart at the same cost mean the test's
+  starts reach a different minimum.
 - **macOS:** the steps come from the README and have not been run by this skill. Install with
   `brew install cmake ninja opencv`. Builds against Homebrew's OpenCV are for development only,
   because it links a GPL FFmpeg. On first webcam use macOS asks for camera access for the app
