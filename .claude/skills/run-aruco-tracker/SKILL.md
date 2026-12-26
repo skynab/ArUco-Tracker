@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 30, and with
+Then run the tests, which use ray-traced images and need no camera. There are 31, and with
 `-j 4` they take 30 to 45 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
 ray-trace 36 frames each:
 
@@ -72,7 +72,7 @@ export PATH="$(cygpath -u "$(dirname "$compiler")"):$PATH"
 ctest --test-dir build-asan -C Release -j 4 --timeout 600 --output-on-failure
 ```
 
-All 30 tests passed under it, in 7 minutes rather than 35 seconds: the sanitizer slows the
+Every test passed under it, the full set in 7 minutes rather than 35 seconds: the sanitizer slows the
 tests' ray tracer tenfold. CI leaves out the four slowest (`-E
 'ambiguity|history_prevents_flips|recovers_blurred_markers'`), about 3 minutes.
 
@@ -139,6 +139,14 @@ anyway, the program prints nothing at all, not even the `no --calib file` warnin
 camera opens before that line. Add `OPENCV_LOG_LEVEL=DEBUG` to see where: in this hang the log
 ends at `initStream ... MFVideoFormat_RGB32` with no `grabbed frame` lines after it, and setting
 the variable to 1 brings it back.
+
+Webcam timestamps come from the camera when its driver gives them on `steady_clock`'s clock, and
+otherwise from the frame's arrival (`sources/webcam/capture_clock.h`); the panel's `camera` row
+ends with `timed by the camera` or `timed on arrival`. With the BRIO on Media Foundation they came
+from the camera, exactly 33.3 ms apart, 40 to 120 ms before the frame reached the program, while
+frames arrived in pairs. To see the times without a marker in view, a short program on
+`WebcamSource` printing `frame.timestampSeconds` and `usingCameraTimes()` is quickest:
+`track_demo --headless` prints rows only for markers it finds.
 
 `track_demo` with no `--images` opens camera 0 and a window called `track_demo`; Esc or `q`
 quits. It finds only markers of the type given by `--dict` (default `4x4_50`), printed or on a

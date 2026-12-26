@@ -85,10 +85,11 @@ the full list. The settings change while it runs, and each also has a command-li
 
 `c` outlines in magenta the shapes the detector found but could not decode, space pauses, `s`
 saves a snapshot, and Esc or `q` quits. The panel also shows the camera's frame rate and
-brightness, the detection time, how many markers were found and recovered, and how many bodies;
-each marker's label gives its speed in pixels per frame. While the frame is paused, a change
-detects the frozen frame again, without the motion history that recovery needs. With `--images`,
-the window stays on the last image until you quit.
+brightness, whether frames are timed by the camera or on arrival, the detection time, how many
+markers were found and recovered, and how many bodies; each marker's label gives its speed in
+pixels per frame. While the frame is paused, a change detects the frozen frame again, without
+the motion history that recovery needs. With `--images`, the window stays on the last image until
+you quit.
 
 The webcam's own exposure and gain are put back when `track_demo` quits, also after Ctrl+C, but
 not if the process is killed.
@@ -311,6 +312,15 @@ transforms made it hang on opening, so the webcam source turns them off on Windo
 the source reports `NotReady` and keeps trying, and reports `End` only once reads have failed for
 2 seconds in a row (`WebcamConfig::retrySeconds`), as when the camera is unplugged. It does not
 reopen a camera that comes back.
+
+Webcam frames are timed by the camera where its driver gives the capture time on the program's
+steady clock, as Media Foundation does, and otherwise when they arrive, before decoding. The BRIO
+gives such times, exactly 1/30 s apart, while its frames reach the program in pairs, from 3 to 82
+ms apart. Smoothing needs the time between frames, so arrival times shook a steadily moving pose:
+at 0.5 m/s, with the BRIO's recorded times, the filter lagged a steady 4.1 mm with the camera's
+times, but from 2.5 to 12.8 mm, changing every frame, with arrival times. `track_demo`'s panel
+says which times the webcam gives. Camera times are untried on Linux and macOS; where OpenCV
+gives none, or gives them on another clock, the source uses arrival times.
 
 Not yet tried: real OptiTrack calibrations. The `.mcal` reader is tested on a file made from the
 fragments in OptiTrack's documentation, which shows no complete file, not on one exported by

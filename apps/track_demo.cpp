@@ -496,7 +496,11 @@ int main(int argc, char** argv) try {
                                                      : std::string("off"), "k"},
             {"exposure", webcam ? exposureText(controls.exposure) : notOnImages, "e [ ]"},
             {"gain", webcam ? gainText : notOnImages, "- ="},
-            {"camera", cv::format("%.1f fps, brightness %.0f of 255", fps, brightness), ""},
+            {"camera", cv::format("%.1f fps, brightness %.0f of 255%s", fps, brightness,
+                                  !webcam                       ? ""
+                                  : webcam->usingCameraTimes() ? ", timed by the camera"
+                                                               : ", timed on arrival"),
+             ""},
             {"detection", cv::format("%.1f ms per frame", detectionMs), ""},
             {"found", cv::format("%zu, %d recovered", observations.size(), recovered), ""},
             {"smoothing", controls.smooth ? "on: poses filtered over time" : "off", "f"},

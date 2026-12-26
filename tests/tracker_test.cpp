@@ -12,9 +12,11 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/objdetect/aruco_detector.hpp>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "calibration.h"
+#include "capture_clock.h"
 #include "dictionary.h"
 #include "optitrack_camera_model.h"
 #include "read_retry.h"
@@ -1252,6 +1254,47 @@ void webcamReadRetry() {
     CHECK(!never.keepTrying(5));
 }
 
+// Webcam frames take the camera's own times while those are on the steady clock, before each
+// frame's arrival, and increasing; from the first that is not, arrival times for good.
+void webcamCaptureClock() {
+    CaptureClock clock;
+    CHECK(!clock.usingCameraTimes());
+    // Frames arriving in bursts, as from a Logitech BRIO: the camera's times stay 1/30 s apart.
+    CHECK(clock.stamp(100.070, 100.000) == 100.000);
+    CHECK(clock.usingCameraTimes());
+    CHECK(clock.stamp(100.077, 100.033) == 100.033);
+    CHECK(clock.stamp(100.135, 100.067) == 100.067);
+    // The camera's time goes back: arrival times from then on, even once the camera's look fine.
+    CHECK(clock.stamp(100.170, 100.050) == 100.170);
+    CHECK(!clock.usingCameraTimes());
+    CHECK(clock.stamp(100.210, 100.133) == 100.210);
+    CHECK(!clock.usingCameraTimes());
+
+    const auto first = [](double arrival, double camera) {
+        CaptureClock c;
+        const double t = c.stamp(arrival, camera);
+        return std::make_pair(t, c.usingCameraTimes());
+    };
+    CHECK(first(5, 4.5) == std::make_pair(4.5, true));
+    CHECK(first(5, 0) == std::make_pair(5.0, false));       // no time from the camera
+    CHECK(first(5, -1) == std::make_pair(5.0, false));
+    CHECK(first(5, 5.01) == std::make_pair(5.0, false));    // after it arrived: another clock
+    CHECK(first(5, 3.9) == std::make_pair(5.0, false));     // over a second before: another clock
+    CHECK(first(5, 1.7e9) == std::make_pair(5.0, false));   // wall-clock time
+    CHECK(first(5, std::nan("")) == std::make_pair(5.0, false));
+
+    // Arrival times after camera times still increase, since each camera time came before its
+    // frame's arrival.
+    CaptureClock later;
+    double last = later.stamp(10.10, 10.00);
+    for (const auto& [arrival, camera] :
+         std::vector<std::pair<double, double>>{{10.11, 10.03}, {10.12, 10.25}, {10.15, 10.10}}) {
+        const double t = later.stamp(arrival, camera);
+        CHECK(t > last);
+        last = t;
+    }
+}
+
 }  // namespace
 
 // Usage: tracker_test [name]. Without a name, runs everything.
@@ -1273,6 +1316,7 @@ int main(int argc, char** argv) {
         {"all_dictionaries", allDictionaries},
         {"recovers_blurred_markers", recoversBlurredMarkers},
         {"webcam_read_retry", webcamReadRetry},
+        {"webcam_capture_clock", webcamCaptureClock},
         {"flat_body_poses", flatBodyPoses},
         {"book_body_poses", bookBodyPoses},
         {"flat_body_ambiguity", flatBodyAmbiguity},

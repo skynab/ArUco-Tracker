@@ -26,6 +26,10 @@ public:
 
     /// Blocks until the next frame. After a failed read it returns NotReady, and End once reads
     /// have kept failing for WebcamConfig::retrySeconds.
+    ///
+    /// Timestamps are seconds on std::chrono::steady_clock's clock: when the camera captured the
+    /// frame, where its driver says so on that clock (as Media Foundation does), and otherwise
+    /// when the frame arrived, before decoding. See capture_clock.h.
     GrabResult grab(Frame& frame) override;
 
     /// Exposure time as a power of two in seconds (-7 is 1/128 s), or nullopt for automatic
@@ -39,6 +43,9 @@ public:
 
     /// The gain the camera had when opened.
     double initialGain() const;
+
+    /// Whether the last frame's timestamp came from the camera rather than its arrival.
+    bool usingCameraTimes() const;
 
 private:
     struct Impl;
