@@ -134,7 +134,7 @@ struct Controls {
     std::size_t dictionary = 0;
     CornerRefinement refinement = CornerRefinement::Subpixel;
     int thresholdWindowMax = 23;
-    int recoveryFrames = 10, recoveryWhenOn = 10;
+    int recoveryFrames = 90, recoveryWhenOn = 90;
     std::optional<double> exposure;  ///< Power of two in seconds; nullopt is automatic.
     std::optional<double> gain;      ///< nullopt is the camera's own.
     bool smooth = false, showRejected = false, showHelp = true, paused = false;
@@ -154,7 +154,7 @@ const std::pair<const char*, const char*> kHelp[] = {
     {"space", "pause; a change re-detects the frame"},
     {"s", "save a snapshot"},
     {"h", "hide this help"},
-    {"q / Esc", "quit"},
+    {"q / Esc", "quit; so does closing the window"},
     {"", ""},
     {"", "Moving markers blur and stop decoding."},
     {"", "Recovery follows them through blurred"},
@@ -255,7 +255,7 @@ int main(int argc, char** argv) try {
             "{size-mm          | 50       | measured marker side length }"
             "{refine           | subpixel | corner refinement: none, subpixel, contour or apriltag }"
             "{threshold-window | 23       | largest adaptive-threshold window in pixels; larger finds more blurred markers but is slower }"
-            "{recovery-frames  | 10       | follow a marker through this many blurred frames; 0 turns it off }"
+            "{recovery-frames  | 90       | follow a marker through up to this many blurred frames; 0 turns it off }"
             "{min-side         | 0        | smallest marker side in pixels to look for; from 58, detection is faster but misses smaller markers }"
             "{search-every     | 1        | search the whole image every this many frames, and in between only near the markers found; faster, but new markers wait for the next whole search }"
             "{exposure         | auto     | webcam exposure: auto, or a power of two in seconds such as -7 for 1/128 s }"
@@ -264,7 +264,7 @@ int main(int argc, char** argv) try {
             "{smooth           |          | smooth poses over time (One Euro filter); f toggles it }"
             "{headless         |          | print CSV instead of opening a window }"
             "{save             |          | write annotated frames to this existing folder }");
-    args.about("Track ArUco markers. In the window, h lists the keys; Esc or q quits.");
+    args.about("Track ArUco markers. In the window, h lists the keys; Esc, q or closing the window quits.");
     if (args.has("help")) {
         args.printMessage();
         return 0;
@@ -343,6 +343,7 @@ int main(int argc, char** argv) try {
     std::signal(SIGBREAK, requestStop);
 #endif
     if (!headless) cv::namedWindow("track_demo", cv::WINDOW_AUTOSIZE);
+    app::WindowWatch window("track_demo");
     Frame frame;
     cv::Mat current;  // the frame on show; owned by the source unless held
     bool ended = false;
@@ -370,7 +371,10 @@ int main(int argc, char** argv) try {
         if (!controls.paused && !ended) {
             const GrabResult result = source->grab(frame);
             if (result == GrabResult::NotReady) {
-                if (!headless) cv::waitKey(1);
+                if (!headless) {
+                    cv::waitKey(1);
+                    if (window.closed()) break;
+                }
                 continue;
             }
             if (result == GrabResult::End) {
@@ -553,8 +557,8 @@ int main(int argc, char** argv) try {
 
         cv::imshow("track_demo", view);
         const int key = cv::waitKey(controls.paused || ended ? 30 : 1);
+        if (key == 27 || key == 'q' || window.closed()) break;
         if (key < 0) continue;
-        if (key == 27 || key == 'q') break;
 
         bool rebuild = false;
         switch (key) {

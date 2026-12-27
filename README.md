@@ -42,7 +42,7 @@ programs run, for the sanitizer's DLL.
 
 2. Calibrate. Keep the board flat, and capture 15 or more views at varied tilts that cover the
    whole image, including its corners: the window shades in green the parts the views already
-   cover. Space captures, Enter finishes.
+   cover. Space captures, Enter finishes, and Esc or the window's close button cancels.
 
    ```bash
    ./build/apps/calibrate --square-mm=35 --out=camera.yml
@@ -90,7 +90,7 @@ the full list. The settings change while it runs, and each also has a command-li
 | `f` | Smoothing of poses over time, on or off (see "Smoothing") | `--smooth` |
 
 `c` outlines in magenta the shapes the detector found but could not decode, space pauses, `s`
-saves a snapshot, and Esc or `q` quits. The panel also shows the camera's frame rate and
+saves a snapshot, and Esc, `q` or the window's close button quits. The panel also shows the camera's frame rate and
 brightness, whether frames are timed by the camera or on arrival, the detection time, how many
 markers were found and recovered, and how many bodies; each marker's label gives its speed in
 pixels per frame. While the frame is paused, a change detects the frozen frame again, without
@@ -108,12 +108,14 @@ marker drops out until it slows down. In indoor light a webcam's automatic expos
 full frame time, 33 ms at 30 frames per second, so a marker crossing the image at 400 pixels per
 second smears by 13 pixels, which is where a 100-pixel marker starts to drop out.
 
-- **Recovery**, on by default, follows a marker that stops decoding through outlines the
-  detector found near where it was heading, for up to 10 frames. Such observations have
-  `recovered` set (orange in the window, a 1 in the CSV's `recovered` column); their corners are
-  less precise, and blur widens them, so the marker looks slightly nearer than it is. It needs a
-  white margin around the black square of at least a quarter of its side, as `make_target`
-  prints: under heavy blur a narrower margin merges with the marker's edge.
+- **Recovery**, on by default, follows a marker that stops decoding, for up to 90 frames
+  (`--recovery-frames`). It knows which marker it is looking for, so it fits that marker's
+  pattern, smeared along a line, to the image near where the marker was heading, and reports it
+  only where the two match. Such observations have `recovered` set (orange in the window, a 1 in
+  the CSV's `recovered` column); their corners are where the marker was halfway through the
+  exposure, and less precise than a sharp marker's. Each marker being recovered takes about 5 ms
+  on one thread of an Intel Core i7-7700; several are shared out among the threads. A marker must
+  decode once before it can be followed.
 - **A larger threshold window** (`w`, `--threshold-window=53`) decodes more blurred markers, at
   some cost in time.
 - **A shorter exposure** (`[`, `--exposure=-7` for 1/128 s) blurs less, but the image gets darker:
@@ -121,8 +123,11 @@ second smears by 13 pixels, which is where a 100-pixel marker starts to drop out
 - **Bigger markers and coarser grids** have bigger cells, which tolerate longer smears.
 
 In synthetic tests with a 1280x720 image, 12 pixels of blur already stopped 29% of markers
-decoding and 16 pixels stopped 62%, while recovery kept all of them in a test of 16 pixels of
-blur, to within 32 mm at 0.5 m.
+decoding and 16 pixels stopped 62%, while recovery kept all of them in tests of 16 to 32 pixels of
+blur, to within 0.3 mm at 0.5 m. In simulated webcam video of a marker 110 pixels across, exposed
+for the full frame time on a cluttered background, with noise and JPEG compression, recovery
+found it in every frame at 15, 25 and 40 pixels per frame. Following undecoded outlines, as
+recovery did before, found it in 89%, 21% and 4%.
 
 ## Objects with several markers
 
@@ -330,7 +335,7 @@ still followed blurred markers. Markers smaller than the setting may be missed. 
 it changes nothing: shrinking an image to more than 0.69 of its size, about 1/sqrt(2), put OpenCV's
 corners 1.3 to 2.2 pixels off, and poses 4 to 7 mm off at 0.4 to 0.5 m. OpenCV also gives the
 outlines it could not decode in the shrunk image's pixels, which the tracker scales back for
-recovery.
+`rejectedCandidates()`.
 
 When the markers stay in a small part of the image, `TrackerConfig::searchWholeImageEvery` (or
 `--search-every` in `track_demo` and `benchmark`) has the tracker search the whole image only

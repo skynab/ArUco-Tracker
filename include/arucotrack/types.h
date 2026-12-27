@@ -63,8 +63,9 @@ struct MarkerObservation {
     bool ambiguous = false;
 
     /// True when the marker could not be decoded in this frame, typically because of motion
-    /// blur, and was matched instead to an undecoded outline of the right size where it was
-    /// heading. Its ID comes from earlier frames, and its corners are less precise.
+    /// blur, and was found instead by its pattern, smeared by motion, near where it was
+    /// heading. Its ID comes from earlier frames, and its corners, which are where it was
+    /// halfway through the exposure, are less precise than a sharp marker's.
     bool recovered = false;
 };
 

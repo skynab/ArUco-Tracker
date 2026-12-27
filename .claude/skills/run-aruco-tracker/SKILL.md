@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 35, and with
+Then run the tests, which use ray-traced images and need no camera. There are 36, and with
 `-j 4` they take 30 to 45 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
 ray-trace 36 frames each:
 
@@ -73,8 +73,8 @@ ctest --test-dir build-asan -C Release -j 4 --timeout 600 --output-on-failure
 ```
 
 Every test passed under it, the full set in 12 minutes (with other work on the machine) rather
-than 45 seconds: the sanitizer slows the tests' ray tracer tenfold. CI leaves out the five slowest (`-E
-'ambiguity|history_prevents_flips|recovers_blurred_markers|searches_near_markers'`), about 3
+than 45 seconds: the sanitizer slows the tests' ray tracer tenfold. CI leaves out the six slowest (`-E
+'ambiguity|history_prevents_flips|recovers_blurred_markers|follows_long_motion|searches_near_markers'`), about 3
 minutes; `searches_near_markers` alone took 5.5 minutes under the sanitizer.
 
 ## 2. Drive it without a camera
@@ -115,7 +115,7 @@ extension`.
 |---|---|---|
 | `make_target` | `--id=0 --size-mm=50 --out=marker.png`; `--grid=3x2 --out=grid.png` for a grid and its body file `grid.yml`; `--board --out=board.png` for the calibration board | No |
 | `track_demo` | `--images=<folder> --headless` for CSV; `--video=<file>` instead of `--images` for a recording; `--bodies=grid.yml` to track a grid as one body; `--smooth` to filter poses over time; `--mcal=<file>` (with `--mcal-camera=<serial>` if it has several) for images from an OptiTrack camera; `--save=<existing folder>` for annotated frames; `--min-side=<px>` to look only for markers at least that size, about twice as fast; `--search-every=<n>` to search the whole image only every n frames and in between near the markers found; no `--images` for the webcam window | Only for the webcam |
-| `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc cancels; `--images=<folder>` uses every image with no window and prints the ± of each value, the views it left out and the share of the image covered; `--video=<file>` takes a view every `--video-step=0.5` seconds, also with no window | Yes for the webcam: someone moves a printed board |
+| `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc or the close button cancels; `--images=<folder>` uses every image with no window and prints the ± of each value, the views it left out and the share of the image covered; `--video=<file>` takes a view every `--video-step=0.5` seconds, also with no window | Yes for the webcam: someone moves a printed board |
 | `benchmark` | `--frames=20` for a quick run (about 10 seconds); `--threads=1` for single-threaded times; `--min-side=64` for times with `TrackerConfig::minMarkerSidePx` (its markers are 90 px); `--search-every=5` for times with `TrackerConfig::searchWholeImageEvery`, where the mean, not the median, counts the whole-image frames | No |
 
 `make_target` and `track_demo` take `--dict=<type>` for the marker type: 22 types, from `4x4_50`
@@ -152,8 +152,10 @@ frames arrived in pairs. To see the times without a marker in view, a short prog
 `WebcamSource` printing `frame.timestampSeconds` and `usingCameraTimes()` is quickest:
 `track_demo --headless` prints rows only for markers it finds.
 
-`track_demo` with no `--images` opens camera 0 and a window called `track_demo`; Esc or `q`
-quits. It finds only markers of the type given by `--dict` (default `4x4_50`), printed or on a
+`track_demo` with no `--images` opens camera 0 and a window called `track_demo`; Esc, `q` or
+the window's close button quits, normally, so the camera's settings are put back. OpenCV only
+hides a closed window and reports no key, so `app::WindowWatch` in `apps/app_common.h` watches
+for it; posting `WM_CLOSE` to the window, as the close button does, tests it without a person. It finds only markers of the type given by `--dict` (default `4x4_50`), printed or on a
 phone screen. The window shows the user's camera, so let them look at it rather than taking
 screenshots, and do not leave it running unattended: start it only when they are there, or
 give them the command.
@@ -188,8 +190,8 @@ window stays on the last image. Markers recovered through blur have orange outli
 To show recovery headless, make a sequence of a marker that is sharp in its first frame and
 smeared in the rest, by more than about one cell, and compare the CSV with and without
 `--recovery-frames=0`: with recovery every frame has a row, with `recovered` set to 1 after the
-first; without it only the first frame has one. Recovery needs a white margin of at least a
-quarter of the marker's side around it.
+first; without it only the first frame has one. Recovery fits the marker's pattern, smeared by
+motion, to the image (`src/align_marker.cpp`), so the smear must be along a straight line.
 
 Pass `--calib=camera.yml` from `calibrate` for real distances; its image size must match the
 camera's, or `track_demo` stops with an error naming both sizes.
@@ -200,15 +202,15 @@ camera's, or `track_demo` stops with an error naming both sizes.
   `microsoft/vcpkg` registry at the commit pinned in `vcpkg.json`.
 - **No Visual Studio found:** install Visual Studio or its Build Tools with the "Desktop
   development with C++" workload, which includes CMake and vcpkg.
-- **A recovered marker looks much nearer than it is:** the tracker took the outline of its white
-  margin for the marker. It accepts outlines up to 1.3 times the marker's size to prevent this;
-  check `minMarkerDistanceRate` in `src/tracker.cpp` is still 0.05, or OpenCV merges the two
-  outlines and reports only the margin's.
+- **`follows_long_motion` or `recovers_blurred_markers` fails:** recovery loses a blurred marker, or
+  follows something else. The thresholds at the top of `src/align_marker.cpp` decide what counts
+  as the marker: its correlation with the pattern, its contrast, and a smear no longer than its
+  motion allows. Loosening them finds more, but also more markers that have gone.
 - **`smallest_marker_side` fails after an OpenCV upgrade:** `minMarkerSidePx` relies on how
   OpenCV 4.14's ArUco3 mode behaves: corners are wrong when it shrinks the image to more than
   1/sqrt(2) of its size, and the outlines it could not decode come back in the shrunk image's
-  pixels, which `process()` in `src/tracker.cpp` scales back. If OpenCV now scales them itself,
-  recovery with the setting on finds nothing; remove the scaling.
+  pixels, which `detect()` in `src/tracker.cpp` scales back for `rejectedCandidates()`. If OpenCV
+  now scales them itself, remove the scaling.
 - **`searches_near_markers` fails:** if marker 9 is found before frame 5, the frames in between
   searched the whole image, so `searchRegions()` in `src/tracker.cpp` fell back to it; if the
   moving marker's corners differ, its region was too tight for the threshold windows.

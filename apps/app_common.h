@@ -3,8 +3,10 @@
 #include <memory>
 #include <opencv2/core.hpp>
 #include <opencv2/core/utility.hpp>
+#include <opencv2/highgui.hpp>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "arucotrack/tracker.h"
 #include "calibration.h"
@@ -55,6 +57,32 @@ inline std::unique_ptr<arucotrack::IFrameSource> makeSource(const cv::CommandLin
     config.height = args.get<int>("height");
     return std::make_unique<arucotrack::WebcamSource>(config);
 }
+
+/// Tells when a window has been closed with its close button. OpenCV then only hides it, and
+/// waitKey() reports no key, so a program that checked keys alone would run on unseen. Where
+/// OpenCV cannot tell whether a window is visible, it never reports one closed.
+class WindowWatch {
+public:
+    explicit WindowWatch(std::string name) : name_(std::move(name)) {}
+
+    /// Call after waitKey(), which handles the window's events.
+    bool closed() {
+        double visible = -1;
+        try {
+            visible = cv::getWindowProperty(name_, cv::WND_PROP_VISIBLE);
+        } catch (const cv::Exception&) {
+        }
+        if (visible >= 1) {
+            seen_ = true;
+            return false;
+        }
+        return seen_;  // seen once and now gone, rather than never known
+    }
+
+private:
+    std::string name_;
+    bool seen_ = false;
+};
 
 /// Throws if any argument failed to parse. Call after reading them all.
 inline void checkArgs(const cv::CommandLineParser& args) {

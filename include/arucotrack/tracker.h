@@ -123,10 +123,11 @@ struct TrackerConfig {
     /// then holds only the outlines found where the tracker looked.
     int searchWholeImageEvery = 1;
 
-    /// For how many frames a marker that stops decoding, as under motion blur, is followed
-    /// through undecoded outlines near where it was heading. 0 turns this off. See
+    /// For how many frames a marker that stops decoding, as under motion blur, is followed by
+    /// looking for its pattern, smeared by motion, near where it was heading. Every frame must
+    /// show the pattern, so a marker that has gone is dropped. 0 turns this off. See
     /// MarkerObservation::recovered.
-    int recoveryFrames = 10;
+    int recoveryFrames = 90;
 
     /// The two candidate poses count as ambiguous when the worse error is below
     /// ambiguityRatio times the better one, or below ambiguityFloorPx. Keep the

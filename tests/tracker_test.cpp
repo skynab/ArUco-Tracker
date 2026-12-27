@@ -506,7 +506,7 @@ void invalidInput() {
 // A marker moving sideways is decoded while sharp, then smeared by motion blur that stops it
 // decoding. Recovery follows it for at most recoveryFrames frames and stops once it has gone.
 // With a one-cell margin, heavy blur merges the margin with the marker's edge; recovery must
-// then find nothing rather than take the margin's larger outline for the marker.
+// not take the margin's larger outline for the marker.
 void recoversBlurredMarkers() {
     const StandardCameraModel camera(intrinsics(false));
     constexpr int kBlurred = 6;
@@ -557,8 +557,7 @@ void recoversBlurredMarkers() {
     CHECK(off.recovered == 0);
     CHECK(off.found < kBlurred + 1);  // otherwise this test exercises nothing
     CHECK(on.found == kBlurred + 1);
-    // Blur widens the outline, so recovered markers look nearer; taking the margin's outline
-    // instead would put them about 150 mm off.
+    // Taking the margin's outline for the marker would put it about 150 mm off.
     CHECK(on.worstErrorM < 0.05);
     CHECK(limited.recoveredLate == 0);
     CHECK(limited.found < on.found);
@@ -575,10 +574,75 @@ void recoversBlurredMarkers() {
     CHECK(merged.worstErrorM < 0.05);
 }
 
+// A marker that starts from rest and keeps moving, smeared by its whole move between frames as in
+// a webcam's long exposure, is followed however long it goes without decoding, on a cluttered and
+// noisy background, and dropped as soon as it has gone.
+void followsLongMotion() {
+    const StandardCameraModel camera(intrinsics(false));
+    constexpr int kStill = 2, kFrames = 18;
+    for (const int speedPx : {28, 40}) {
+        cv::RNG rng(static_cast<std::uint64_t>(speedPx));
+        cv::Mat clutter(kHeight, kWidth, CV_8UC1, cv::Scalar(120));
+        for (int i = 0; i < 60; ++i) {
+            const cv::Point at(rng.uniform(0, kWidth), rng.uniform(0, kHeight));
+            const cv::Size size(rng.uniform(10, 120), rng.uniform(10, 120));
+            cv::rectangle(clutter, {at, size}, cv::Scalar(rng.uniform(15, 240)), cv::FILLED);
+        }
+        MarkerTracker tracker{TrackerConfig{}};
+        int found = 0, decoded = 0;
+        double worstPx = 0;
+        const auto process = [&](cv::Mat image) {
+            cv::Mat noise(image.size(), CV_16SC1);
+            rng.fill(noise, cv::RNG::NORMAL, 0, 4);
+            cv::add(image, noise, image, cv::noArray(), CV_8U);
+            return tracker.process(view(image), camera);
+        };
+        // 100 px across at 0.5 m; it turns back halfway to stay in the image.
+        const auto startPx = [&](int f) {
+            const int moved = std::max(0, f - kStill), half = (kFrames - kStill) / 2;
+            return -220 + speedPx * std::min(moved, 2 * half - moved);
+        };
+        for (int f = 0; f < kFrames; ++f) {
+            const double middlePx = 0.5 * (startPx(f) + startPx(f + 1));
+            const Vec3 truth{middlePx * 0.5 / 1000, 0.02, 0.5};
+            const Pose pose = makePose(truth, 10, 15, 5);
+            cv::Mat image = render({{3, pose, 1.5}}, camera);
+            // Where the marker and its margin are, by the difference from the plain background.
+            cv::Mat covered = image != 120;
+            cv::morphologyEx(covered, covered, cv::MORPH_CLOSE, cv::Mat::ones(9, 9, CV_8U));
+            cv::Mat scene = clutter.clone();
+            image.copyTo(scene, covered);
+            if (const int smear = std::abs(startPx(f + 1) - startPx(f)); smear > 0) {
+                cv::Mat smeared, mask;
+                cv::blur(scene, smeared, {smear + 1, 1});
+                cv::dilate(covered, mask, cv::Mat::ones(1, smear + 1, CV_8U));
+                smeared.copyTo(scene, mask);
+            }
+            for (const auto& o : process(scene)) {
+                CHECK(o.id == 3);
+                if (o.id != 3) continue;
+                ++found;
+                decoded += !o.recovered;
+                for (int k = 0; k < 4; ++k) {
+                    const double x = (k == 1 || k == 2 ? 0.5 : -0.5) * kSize;
+                    const double y = (k < 2 ? 0.5 : -0.5) * kSize;
+                    const Point2 p = camera.project(transform(pose, {x, y, 0}));
+                    worstPx = std::max(worstPx, std::hypot(p.x - o.corners[k].x, p.y - o.corners[k].y));
+                }
+            }
+        }
+        std::printf("  %d px per frame: found %d/%d, %d decoded, worst corner %.1f px\n", speedPx,
+                    found, kFrames, decoded, worstPx);
+        CHECK(found == kFrames);
+        CHECK(worstPx < 0.15 * 100);
+        CHECK(decoded < kFrames - 10);  // otherwise this test exercises little
+        CHECK(process(clutter.clone()).empty());
+    }
+}
+
 // With minMarkerSidePx, markers at least that size are found as accurately as without it, in a
-// shrunk image, and recovery still follows them through blur: ArUco3 gives the outlines it could
-// not decode in the shrunk image's pixels, which the tracker scales back. Below 58 px the setting
-// changes nothing.
+// shrunk image, and recovery still follows them through blur. Below 58 px the setting changes
+// nothing.
 void smallestMarkerSide() {
     const StandardCameraModel camera(intrinsics(false));
     struct Case {
@@ -1673,6 +1737,7 @@ int main(int argc, char** argv) {
         {"invalid_input", invalidInput},
         {"all_dictionaries", allDictionaries},
         {"recovers_blurred_markers", recoversBlurredMarkers},
+        {"follows_long_motion", followsLongMotion},
         {"webcam_read_retry", webcamReadRetry},
         {"webcam_capture_clock", webcamCaptureClock},
         {"smallest_marker_side", smallestMarkerSide},
