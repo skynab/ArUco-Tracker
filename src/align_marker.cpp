@@ -369,6 +369,7 @@ std::optional<MarkerAlignment> alignMarker(const cv::Mat& gray, const MarkerPatt
         if (fit && fit->correlation >= kGoodCorrelation)
             if (const auto alignment = accepted(*fit)) return alignment;
     }
+    if (!guess.searchAround) return std::nullopt;
 
     // Coarse search. Turned upright, the image is compared with the pattern at every place, for
     // several smears: those of the known motion, and some in every direction for a new one.

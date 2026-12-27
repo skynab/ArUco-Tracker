@@ -26,7 +26,7 @@ endif()
 foreach(name
     pinhole_poses distorted_poses optitrack_poses optitrack_formula mcal_files camera_model_formula
     multiple_markers image_formats face_on_markers history_prevents_flips duplicate_ids
-    calibration_files invalid_input all_dictionaries recovers_blurred_markers follows_long_motion
+    calibration_files invalid_input all_dictionaries recovers_blurred_markers follows_long_motion corrects_smeared_corners
     smallest_marker_side
     pose_refinement searches_near_markers
     webcam_read_retry webcam_capture_clock flat_body_poses book_body_poses flat_body_ambiguity

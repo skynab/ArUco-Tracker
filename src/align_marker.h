@@ -24,6 +24,9 @@ struct MarkerGuess {
     Point2 moved;                   ///< How far that is from where it was last seen, in pixels.
     Point2 blur;                    ///< Its motion blur when last seen, in pixels.
     double contrast = 0;            ///< White minus black when last decoded, in grey levels.
+    /// Whether to look around the expected place too, or, for a marker that decoded, only to fit
+    /// it where it is.
+    bool searchAround = true;
 };
 
 struct MarkerAlignment {

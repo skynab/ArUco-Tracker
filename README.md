@@ -69,8 +69,8 @@ several markers"), `--camera=1` for another webcam, `--images=folder` or `--vide
 read files instead (see "Video files"),
 `--mcal=system.mcal` (and `--mcal-camera=M21614` if it has several cameras) for images recorded by
 an OptiTrack camera, `--min-side=80` to look only for markers at least 80 pixels across, which is
-about twice as fast, `--search-every=5` to search the whole image only every fifth frame and in
-between only near the markers found (see "Speed" for both), `--headless` for CSV output, `--frames=300` to stop after that
+about twice as fast, `--search-every=1` to search the whole image in every frame
+rather than every fifth (see "Speed" for both), `--headless` for CSV output, `--frames=300` to stop after that
 many frames, and `--help` for the rest. On first use, macOS asks for camera access for the app that started the program; use the
 Terminal app if no prompt appears.
 
@@ -116,6 +116,14 @@ second smears by 13 pixels, which is where a 100-pixel marker starts to drop out
   exposure, and less precise than a sharp marker's. Each marker being recovered takes about 5 ms
   on one thread of an Intel Core i7-7700; several are shared out among the threads. A marker must
   decode once before it can be followed.
+- **Corner correction**, on unless the corner refinement is `none`: blur shifts a marker's corners
+  well before it stops decoding, so the pattern of a marker that moved since the frame before is
+  fitted in the same way. In simulated webcam video this cut the corners' median error from
+  0.5-7 pixels to 0.06-0.9 at 8 pixels per frame and more, with a full white margin.
+- **Several markers** are each followed on their own, so they may move in different directions. One
+  that passes behind another, or is covered, is picked up again without decoding if it comes
+  back within 7 frames near where it was heading. One that comes into view moving too fast to
+  decode is found only once it slows down.
 - **A larger threshold window** (`w`, `--threshold-window=53`) decodes more blurred markers, at
   some cost in time.
 - **A shorter exposure** (`[`, `--exposure=-7` for 1/128 s) blurs less, but the image gets darker:
@@ -337,26 +345,26 @@ corners 1.3 to 2.2 pixels off, and poses 4 to 7 mm off at 0.4 to 0.5 m. OpenCV a
 outlines it could not decode in the shrunk image's pixels, which the tracker scales back for
 `rejectedCandidates()`.
 
-When the markers stay in a small part of the image, `TrackerConfig::searchWholeImageEvery` (or
-`--search-every` in `track_demo` and `benchmark`) has the tracker search the whole image only
-every that many frames. In between it looks only around where each marker found in the frame
-before, or still followed by recovery, is heading: its outline, widened on every side by its side,
-its moves since and the largest threshold window. Regions that overlap become one, and if they would cover more than half the
-image, the whole image is searched. A marker that comes into view elsewhere is found at the next
-whole-image search, and losing a marker from its region makes the next frame search the whole
-image. In the tests, corners came out within 0.0001 pixels of a search of every frame. On the
-i7-7700 with one thread, and other work on half its cores, `benchmark --search-every=5` gave these
-mean times, with the markers standing still:
+While it follows markers, the tracker searches the whole image only every fifth frame
+(`TrackerConfig::searchWholeImageEvery`, or `--search-every` in `track_demo` and `benchmark`; 1
+searches it every frame). In between it looks only around where each marker found in the frame
+before, or still followed by recovery, is heading (its outline, widened on every side by its side,
+its moves since and the largest threshold window), and where the image changed since the frame
+before, as it does when a marker comes into view. Regions that overlap become one, and if they
+would cover more than half the image, as when the camera itself moves, the whole image is
+searched. So it is when a marker found in the frame before is missing, in that same frame. In
+the tests, corners came out within 0.0001 pixels of a search of every frame. On the i7-7700 with 4
+threads, `benchmark` gave these mean times, with the markers standing still:
 
 | Image, cluttered background | Every frame | Every 5 frames |
 |---|---|---|
-| 1280x720, 1 and 10 markers | 19.8 and 20.9 ms | 5.1 and 20.2 ms |
-| 1920x1080, 1 and 10 markers | 42.1 and 44.1 ms | 9.6 and 23.4 ms |
-| 2048x2048, 1 and 10 markers | 78.6 and 78.3 ms | 16.4 and 29.5 ms |
+| 1280x720, 1 and 10 markers | 10.0 and 9.4 ms | 3.3 and 10.8 ms |
+| 1920x1080, 1 and 10 markers | 17.9 and 18.8 ms | 5.1 and 13.0 ms |
+| 2048x2048, 1 and 10 markers | 32.0 and 33.0 ms | 8.6 and 15.8 ms |
 
-The frames in between took 1.2 to 1.6 ms for one marker at every size. Ten markers spread over a
-1280x720 image cover more than half of it, so there the whole image was searched every frame.
-The two settings can be combined.
+The frames in between took 1.6 to 2.5 ms for one marker. Ten markers spread over a 1280x720 image
+cover more than half of it, so there the whole image was searched every frame.
+This and `minMarkerSidePx` can be combined.
 
 ## Status
 

@@ -219,8 +219,23 @@ int toOpenCv(CornerRefinement refinement) {
     throw std::invalid_argument("unknown corner refinement");
 }
 
-// A recovered marker may have been missed for at most this many frames in a row.
-constexpr std::uint64_t kMaxRecoveryGap = 3;
+// A recovered marker may have been missed for at most this many frames in a row, as when it passes
+// behind another.
+constexpr std::uint64_t kMaxRecoveryGap = 7;
+
+// Where the image changed since the frame before, markers may have come into view. It is compared
+// in tiles of this many pixels, each averaged, which leaves little noise.
+constexpr int kTilePx = 8;
+// A tile has changed if its brightness did by more than this many grey levels.
+constexpr double kChangedLevels = 8;
+// With more changed places than this, searching the whole image is simpler.
+constexpr std::size_t kMaxChanges = 24;
+
+// A marker that moved by more than this share of a cell since the frame before may be smeared
+// enough to shift its corners, so they are refined by its pattern.
+constexpr double kSmearedCells = 0.25;
+// Refining moves corners by less than this share of the marker's side.
+constexpr double kMaxCornerShift = 0.25;
 
 // A body's marker always fits within this RMS error, however small it looks.
 constexpr double kOutlierFloorPx = 2;
@@ -261,6 +276,7 @@ struct MarkerTracker::Impl {
     std::unordered_map<int, History> history;
     std::unordered_map<int, BodyHistory> bodyHistory;
     std::unordered_map<int, MarkerPattern> patterns;  ///< Of the markers seen so far.
+    cv::Mat tiles;  ///< The frame before, one pixel per tile.
     std::vector<Quad> rejected;
     std::vector<BodyObservation> bodies;
     std::uint64_t frame = 0;
@@ -270,8 +286,16 @@ struct MarkerTracker::Impl {
     // Finds markers in an image or part of one, in its own pixels.
     void detect(const cv::Mat& gray, std::vector<std::vector<cv::Point2f>>& corners,
                 std::vector<int>& ids, std::vector<std::vector<cv::Point2f>>& outlines);
+    // Finds markers in parts of an image and keeps the outlines that did not decode.
+    void detectIn(const cv::Mat& gray, const std::vector<cv::Rect>& regions,
+                  std::vector<Quad>& corners, std::vector<int>& ids);
+    // Corrects the corners of decoded markers that motion has smeared.
+    void refineMoving(const cv::Mat& gray, std::vector<Quad>& corners, const std::vector<int>& ids);
     // The parts of an image this size to search in this frame, without overlaps.
-    std::vector<cv::Rect> searchRegions(cv::Size size) const;
+    std::vector<cv::Rect> searchRegions(cv::Size size, const std::vector<cv::Rect>& changes) const;
+    // The parts of the image that differ from the frame before; the whole of it if most do, or
+    // if there is no such frame.
+    std::vector<cv::Rect> changedRegions(const cv::Mat& gray);
 
     std::optional<MarkerObservation> observe(int id, const Quad& corners, bool unique,
                                              bool recovered, const ICameraModel& camera);
@@ -319,6 +343,7 @@ MarkerTracker& MarkerTracker::operator=(MarkerTracker&&) noexcept = default;
 void MarkerTracker::reset() {
     impl_->history.clear();
     impl_->bodyHistory.clear();
+    impl_->tiles.release();
     impl_->searchWholeImage = true;
 }
 
@@ -658,54 +683,153 @@ std::vector<MarkerObservation> MarkerTracker::process(const ImageView& image,
     forgetOld(impl_->history);
     forgetOld(impl_->bodyHistory);
 
-    const std::vector<cv::Rect> regions = impl_->searchRegions(gray.size());
-    const bool wholeImage = regions.size() == 1 && regions[0].size() == gray.size();
+    const cv::Rect whole({0, 0}, gray.size());
+    const std::vector<cv::Rect> regions = impl_->searchRegions(
+        gray.size(), config.searchWholeImageEvery > 1 ? impl_->changedRegions(gray)
+                                                      : std::vector<cv::Rect>{});
+    const bool wholeImage = regions.size() == 1 && regions[0] == whole;
     if (wholeImage) impl_->wholeImageFrame = impl_->frame;
     // The markers found in the frame before, all of which are looked for around where they were.
     std::vector<int> previousIds;
     for (const auto& [id, h] : impl_->history)
         if (h.frame + 1 == impl_->frame) previousIds.push_back(id);
 
-    std::vector<std::vector<cv::Point2f>> corners, rejected;
-    std::vector<int> ids;
-    for (const cv::Rect& r : regions) {
-        std::vector<std::vector<cv::Point2f>> c, j;
-        std::vector<int> i;
-        impl_->detect(gray(r), c, i, j);
-        for (auto* quads : {&c, &j})
-            for (auto& quad : *quads)
-                for (auto& p : quad)
-                    p += cv::Point2f(static_cast<float>(r.x), static_cast<float>(r.y));
-        corners.insert(corners.end(), c.begin(), c.end());
-        ids.insert(ids.end(), i.begin(), i.end());
-        rejected.insert(rejected.end(), j.begin(), j.end());
-    }
-    impl_->rejected.clear();
-    for (const auto& quad : rejected) impl_->rejected.push_back(toQuad(quad));
-
     std::vector<MarkerObservation> observations;
-    for (std::size_t i = 0; i < ids.size(); ++i) {
-        const bool unique = std::count(ids.begin(), ids.end(), ids[i]) == 1;
-        if (auto o = impl_->observe(ids[i], toQuad(corners[i]), unique, false, camera))
+    const auto found = [&](int id) {
+        return std::any_of(observations.begin(), observations.end(),
+                           [&](const MarkerObservation& o) { return o.id == id; });
+    };
+    // Adds the markers that decode in these parts of the image and are not found yet.
+    const auto addDecoded = [&](const std::vector<cv::Rect>& parts) {
+        std::vector<Quad> corners;
+        std::vector<int> ids;
+        impl_->detectIn(gray, parts, corners, ids);
+        std::vector<Quad> newCorners;
+        std::vector<int> newIds;
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            if (found(ids[i])) continue;
+            newCorners.push_back(corners[i]);
+            newIds.push_back(ids[i]);
+        }
+        impl_->refineMoving(gray, newCorners, newIds);
+        for (std::size_t i = 0; i < newIds.size(); ++i) {
+            const int id = newIds[i];
+            const bool unique = std::count(newIds.begin(), newIds.end(), id) == 1;
+            const auto o = impl_->observe(id, newCorners[i], unique, false, camera);
+            if (!o) continue;
             observations.push_back(*o);
-    }
-    if (config.recoveryFrames > 0) {
-        for (const MarkerObservation& o : observations)
-            if (const auto h = impl_->history.find(o.id); h != impl_->history.end())
-                h->second.contrast = markerContrast(gray, impl_->pattern(o.id), o.corners);
-        impl_->recover(gray, observations, camera);
-    }
-    impl_->solveBodies(observations, camera);
-
+            if (config.recoveryFrames > 0 && unique)
+                impl_->history.at(id).contrast = markerContrast(gray, impl_->pattern(id), o->corners);
+        }
+    };
+    const auto anyLost = [&] {
+        return std::any_of(previousIds.begin(), previousIds.end(), [&](int id) { return !found(id); });
+    };
+    addDecoded(regions);
+    if (config.recoveryFrames > 0) impl_->recover(gray, observations, camera);
     // A marker lost from where it was may have moved further than the search reached.
-    impl_->searchWholeImage = std::any_of(previousIds.begin(), previousIds.end(), [&](int id) {
-        return std::none_of(observations.begin(), observations.end(),
-                            [&](const MarkerObservation& o) { return o.id == id; });
-    });
+    if (!wholeImage && anyLost()) {
+        addDecoded({whole});
+        impl_->wholeImageFrame = impl_->frame;
+    }
+    impl_->searchWholeImage = anyLost();
+    impl_->solveBodies(observations, camera);
     return observations;
 }
 
-std::vector<cv::Rect> MarkerTracker::Impl::searchRegions(cv::Size size) const {
+void MarkerTracker::Impl::detectIn(const cv::Mat& gray, const std::vector<cv::Rect>& regions,
+                                   std::vector<Quad>& corners, std::vector<int>& ids) {
+    rejected.clear();
+    for (const cv::Rect& r : regions) {
+        std::vector<std::vector<cv::Point2f>> decoded, outlines;
+        std::vector<int> i;
+        detect(gray(r), decoded, i, outlines);
+        for (auto* quads : {&decoded, &outlines})
+            for (auto& quad : *quads) {
+                for (auto& p : quad)
+                    p += cv::Point2f(static_cast<float>(r.x), static_cast<float>(r.y));
+                (quads == &decoded ? corners : rejected).push_back(toQuad(quad));
+            }
+        ids.insert(ids.end(), i.begin(), i.end());
+    }
+}
+
+void MarkerTracker::Impl::refineMoving(const cv::Mat& gray, std::vector<Quad>& corners,
+                                       const std::vector<int>& ids) {
+    if (config.cornerRefinement == CornerRefinement::None) return;
+    struct Moving {
+        std::size_t index;
+        const MarkerPattern* pattern;
+        MarkerGuess guess;
+        MarkerGuess fromHistory;  // the same with the shape and contrast of the frame before
+    };
+    std::vector<Moving> moving;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const auto h = history.find(ids[i]);
+        if (h == history.end() || h->second.frame + 1 != frame ||
+            std::count(ids.begin(), ids.end(), ids[i]) != 1)
+            continue;
+        const Point2 now = centre(corners[i]), before = centre(h->second.corners);
+        const Point2 moved{now.x - before.x, now.y - before.y};
+        const MarkerPattern& p = pattern(ids[i]);
+        if (std::hypot(moved.x, moved.y) < kSmearedCells * meanEdge(corners[i]) / p.cells) continue;
+        MarkerGuess guess;
+        guess.corners = corners[i];
+        guess.moved = guess.blur = moved;
+        guess.contrast = markerContrast(gray, p, corners[i]);
+        guess.searchAround = false;
+        MarkerGuess fromHistory = guess;
+        fromHistory.corners = h->second.corners;
+        for (Point2& c : fromHistory.corners) c = {c.x + moved.x, c.y + moved.y};
+        if (h->second.contrast > 0) fromHistory.contrast = h->second.contrast;
+        moving.push_back({i, &p, guess, fromHistory});
+    }
+    cv::parallel_for_({0, static_cast<int>(moving.size())}, [&](const cv::Range& range) {
+        for (int i = range.start; i < range.end; ++i) {
+            const Moving& m = moving[static_cast<std::size_t>(i)];
+            auto fit = alignMarker(gray, *m.pattern, m.guess);
+            // The detector may have taken a wrong outline, such as the black border's inner edge.
+            if (!fit) fit = alignMarker(gray, *m.pattern, m.fromHistory);
+            if (!fit) continue;
+            double shift = 0;
+            for (int k = 0; k < 4; ++k)
+                shift = std::max(shift, distance(fit->corners[k], m.guess.corners[k]));
+            if (shift < kMaxCornerShift * meanEdge(m.guess.corners)) corners[m.index] = fit->corners;
+        }
+    });
+}
+
+std::vector<cv::Rect> MarkerTracker::Impl::changedRegions(const cv::Mat& gray) {
+    const cv::Rect whole({0, 0}, gray.size());
+    cv::Mat now;
+    cv::resize(gray, now, {std::max(1, gray.cols / kTilePx), std::max(1, gray.rows / kTilePx)}, 0, 0,
+               cv::INTER_AREA);
+    cv::Mat before = now;
+    std::swap(before, tiles);
+    if (before.size() != now.size()) return {whole};
+    cv::Mat changed;
+    cv::absdiff(now, before, changed);
+    changed = changed > kChangedLevels;
+    // Joins the parts of one marker, whose flat areas may not have changed.
+    cv::dilate(changed, changed, cv::Mat::ones(5, 5, CV_8U));
+    std::vector<std::vector<cv::Point>> outlines;
+    cv::findContours(changed, outlines, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    if (outlines.size() > kMaxChanges) return {whole};
+    std::vector<cv::Rect> regions;
+    const double sx = static_cast<double>(gray.cols) / now.cols;
+    const double sy = static_cast<double>(gray.rows) / now.rows;
+    const int reach = config.thresholdWindowMax;
+    for (const auto& outline : outlines) {
+        const cv::Rect t = cv::boundingRect(outline);
+        const cv::Rect r(cv::Point(cvFloor(t.x * sx) - reach, cvFloor(t.y * sy) - reach),
+                         cv::Point(cvCeil(t.br().x * sx) + reach, cvCeil(t.br().y * sy) + reach));
+        regions.push_back(r & whole);
+    }
+    return regions;
+}
+
+std::vector<cv::Rect> MarkerTracker::Impl::searchRegions(
+    cv::Size size, const std::vector<cv::Rect>& changes) const {
     const cv::Rect whole({0, 0}, size);
     const auto interval = static_cast<std::uint64_t>(config.searchWholeImageEvery);
     if (interval <= 1 || searchWholeImage || frame - wholeImageFrame >= interval) return {whole};
@@ -732,6 +856,7 @@ std::vector<cv::Rect> MarkerTracker::Impl::searchRegions(cv::Size size) const {
         if (!(r & whole).empty()) regions.push_back(r & whole);
     }
     if (regions.empty()) return {whole};
+    regions.insert(regions.end(), changes.begin(), changes.end());
     // Overlapping regions become one, so no marker is found twice.
     for (bool merged = true; merged;) {
         merged = false;

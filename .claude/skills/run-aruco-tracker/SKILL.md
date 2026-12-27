@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 36, and with
+Then run the tests, which use ray-traced images and need no camera. There are 37, and with
 `-j 4` they take 30 to 45 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
 ray-trace 36 frames each:
 
@@ -114,7 +114,7 @@ extension`.
 | App | What to run | Needs a person? |
 |---|---|---|
 | `make_target` | `--id=0 --size-mm=50 --out=marker.png`; `--grid=3x2 --out=grid.png` for a grid and its body file `grid.yml`; `--board --out=board.png` for the calibration board | No |
-| `track_demo` | `--images=<folder> --headless` for CSV; `--video=<file>` instead of `--images` for a recording; `--bodies=grid.yml` to track a grid as one body; `--smooth` to filter poses over time; `--mcal=<file>` (with `--mcal-camera=<serial>` if it has several) for images from an OptiTrack camera; `--save=<existing folder>` for annotated frames; `--min-side=<px>` to look only for markers at least that size, about twice as fast; `--search-every=<n>` to search the whole image only every n frames and in between near the markers found; no `--images` for the webcam window | Only for the webcam |
+| `track_demo` | `--images=<folder> --headless` for CSV; `--video=<file>` instead of `--images` for a recording; `--bodies=grid.yml` to track a grid as one body; `--smooth` to filter poses over time; `--mcal=<file>` (with `--mcal-camera=<serial>` if it has several) for images from an OptiTrack camera; `--save=<existing folder>` for annotated frames; `--min-side=<px>` to look only for markers at least that size, about twice as fast; `--search-every=<n>` to search the whole image only every n frames (5 by default) and in between near the markers found and where the image changed; no `--images` for the webcam window | Only for the webcam |
 | `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc or the close button cancels; `--images=<folder>` uses every image with no window and prints the ± of each value, the views it left out and the share of the image covered; `--video=<file>` takes a view every `--video-step=0.5` seconds, also with no window | Yes for the webcam: someone moves a printed board |
 | `benchmark` | `--frames=20` for a quick run (about 10 seconds); `--threads=1` for single-threaded times; `--min-side=64` for times with `TrackerConfig::minMarkerSidePx` (its markers are 90 px); `--search-every=5` for times with `TrackerConfig::searchWholeImageEvery`, where the mean, not the median, counts the whole-image frames | No |
 
@@ -211,8 +211,8 @@ camera's, or `track_demo` stops with an error naming both sizes.
   1/sqrt(2) of its size, and the outlines it could not decode come back in the shrunk image's
   pixels, which `detect()` in `src/tracker.cpp` scales back for `rejectedCandidates()`. If OpenCV
   now scales them itself, remove the scaling.
-- **`searches_near_markers` fails:** if marker 9 is found before frame 5, the frames in between
-  searched the whole image, so `searchRegions()` in `src/tracker.cpp` fell back to it; if the
+- **`searches_near_markers` fails:** if marker 9 is not found from frame 2, `changedRegions()` in
+  `src/tracker.cpp` missed the change it makes to the image; if the
   moving marker's corners differ, its region was too tight for the threshold windows.
 - **`pose_refinement` fails:** it checks `refinePose` in `src/refine_pose.cpp`, which replaced
   OpenCV's `solvePnPRefineLM`, against `solvePnPRefineLM` run to the end. A worse cost means the
