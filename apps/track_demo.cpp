@@ -154,7 +154,7 @@ const std::pair<const char*, const char*> kHelp[] = {
     {"space", "pause; a change re-detects the frame"},
     {"s", "save a snapshot"},
     {"h", "hide this help"},
-    {"q / Esc", "quit"},
+    {"q / Esc", "quit; so does closing the window"},
     {"", ""},
     {"", "Moving markers blur and stop decoding."},
     {"", "Recovery follows them through blurred"},
@@ -264,7 +264,7 @@ int main(int argc, char** argv) try {
             "{smooth           |          | smooth poses over time (One Euro filter); f toggles it }"
             "{headless         |          | print CSV instead of opening a window }"
             "{save             |          | write annotated frames to this existing folder }");
-    args.about("Track ArUco markers. In the window, h lists the keys; Esc or q quits.");
+    args.about("Track ArUco markers. In the window, h lists the keys; Esc, q or closing the window quits.");
     if (args.has("help")) {
         args.printMessage();
         return 0;
@@ -343,6 +343,7 @@ int main(int argc, char** argv) try {
     std::signal(SIGBREAK, requestStop);
 #endif
     if (!headless) cv::namedWindow("track_demo", cv::WINDOW_AUTOSIZE);
+    app::WindowWatch window("track_demo");
     Frame frame;
     cv::Mat current;  // the frame on show; owned by the source unless held
     bool ended = false;
@@ -370,7 +371,10 @@ int main(int argc, char** argv) try {
         if (!controls.paused && !ended) {
             const GrabResult result = source->grab(frame);
             if (result == GrabResult::NotReady) {
-                if (!headless) cv::waitKey(1);
+                if (!headless) {
+                    cv::waitKey(1);
+                    if (window.closed()) break;
+                }
                 continue;
             }
             if (result == GrabResult::End) {
@@ -553,8 +557,8 @@ int main(int argc, char** argv) try {
 
         cv::imshow("track_demo", view);
         const int key = cv::waitKey(controls.paused || ended ? 30 : 1);
+        if (key == 27 || key == 'q' || window.closed()) break;
         if (key < 0) continue;
-        if (key == 27 || key == 'q') break;
 
         bool rebuild = false;
         switch (key) {

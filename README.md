@@ -42,7 +42,7 @@ programs run, for the sanitizer's DLL.
 
 2. Calibrate. Keep the board flat, and capture 15 or more views at varied tilts that cover the
    whole image, including its corners: the window shades in green the parts the views already
-   cover. Space captures, Enter finishes.
+   cover. Space captures, Enter finishes, and Esc or the window's close button cancels.
 
    ```bash
    ./build/apps/calibrate --square-mm=35 --out=camera.yml
@@ -90,7 +90,7 @@ the full list. The settings change while it runs, and each also has a command-li
 | `f` | Smoothing of poses over time, on or off (see "Smoothing") | `--smooth` |
 
 `c` outlines in magenta the shapes the detector found but could not decode, space pauses, `s`
-saves a snapshot, and Esc or `q` quits. The panel also shows the camera's frame rate and
+saves a snapshot, and Esc, `q` or the window's close button quits. The panel also shows the camera's frame rate and
 brightness, whether frames are timed by the camera or on arrival, the detection time, how many
 markers were found and recovered, and how many bodies; each marker's label gives its speed in
 pixels per frame. While the frame is paused, a change detects the frozen frame again, without

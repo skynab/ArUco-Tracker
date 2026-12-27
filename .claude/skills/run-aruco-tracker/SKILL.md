@@ -115,7 +115,7 @@ extension`.
 |---|---|---|
 | `make_target` | `--id=0 --size-mm=50 --out=marker.png`; `--grid=3x2 --out=grid.png` for a grid and its body file `grid.yml`; `--board --out=board.png` for the calibration board | No |
 | `track_demo` | `--images=<folder> --headless` for CSV; `--video=<file>` instead of `--images` for a recording; `--bodies=grid.yml` to track a grid as one body; `--smooth` to filter poses over time; `--mcal=<file>` (with `--mcal-camera=<serial>` if it has several) for images from an OptiTrack camera; `--save=<existing folder>` for annotated frames; `--min-side=<px>` to look only for markers at least that size, about twice as fast; `--search-every=<n>` to search the whole image only every n frames and in between near the markers found; no `--images` for the webcam window | Only for the webcam |
-| `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc cancels; `--images=<folder>` uses every image with no window and prints the ± of each value, the views it left out and the share of the image covered; `--video=<file>` takes a view every `--video-step=0.5` seconds, also with no window | Yes for the webcam: someone moves a printed board |
+| `calibrate` | `--square-mm=35 --out=camera.yml`; Space captures a view, Enter finishes, Esc or the close button cancels; `--images=<folder>` uses every image with no window and prints the ± of each value, the views it left out and the share of the image covered; `--video=<file>` takes a view every `--video-step=0.5` seconds, also with no window | Yes for the webcam: someone moves a printed board |
 | `benchmark` | `--frames=20` for a quick run (about 10 seconds); `--threads=1` for single-threaded times; `--min-side=64` for times with `TrackerConfig::minMarkerSidePx` (its markers are 90 px); `--search-every=5` for times with `TrackerConfig::searchWholeImageEvery`, where the mean, not the median, counts the whole-image frames | No |
 
 `make_target` and `track_demo` take `--dict=<type>` for the marker type: 22 types, from `4x4_50`
@@ -152,8 +152,10 @@ frames arrived in pairs. To see the times without a marker in view, a short prog
 `WebcamSource` printing `frame.timestampSeconds` and `usingCameraTimes()` is quickest:
 `track_demo --headless` prints rows only for markers it finds.
 
-`track_demo` with no `--images` opens camera 0 and a window called `track_demo`; Esc or `q`
-quits. It finds only markers of the type given by `--dict` (default `4x4_50`), printed or on a
+`track_demo` with no `--images` opens camera 0 and a window called `track_demo`; Esc, `q` or
+the window's close button quits, normally, so the camera's settings are put back. OpenCV only
+hides a closed window and reports no key, so `app::WindowWatch` in `apps/app_common.h` watches
+for it; posting `WM_CLOSE` to the window, as the close button does, tests it without a person. It finds only markers of the type given by `--dict` (default `4x4_50`), printed or on a
 phone screen. The window shows the user's camera, so let them look at it rather than taking
 screenshots, and do not leave it running unattended: start it only when they are there, or
 give them the command.

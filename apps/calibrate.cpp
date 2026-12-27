@@ -20,7 +20,8 @@ int main(int argc, char** argv) try {
                                    "{square-mm | 35         | measured board square side }"
                                    "{video-step | 0.5       | with --video, the least time in seconds between views used }"
                                    "{out       | camera.yml | calibration file to write }");
-    args.about("Calibrate a camera. Space captures a view, Enter finishes, Esc cancels.\n"
+    args.about("Calibrate a camera. Space captures a view, Enter finishes, Esc or closing the\n"
+               "window cancels.\n"
                "The window shades in green the parts of the image the captured views cover;\n"
                "fill the rest, edges and corners included. With --images, every image is used\n"
                "and no window opens; with --video, a frame every --video-step seconds.");
@@ -44,12 +45,14 @@ int main(int argc, char** argv) try {
     std::vector<app::CalibrationView> views;
     cv::Size size;
 
+    // Closing the window cancels, as Esc does.
+    app::WindowWatch window("calibrate");
     arucotrack::Frame frame;
     for (bool done = false; !done;) {
         const auto result = source->grab(frame);
         if (result == arucotrack::GrabResult::End) break;
         if (result == arucotrack::GrabResult::NotReady) {
-            if (interactive && cv::waitKey(1) == 27) return 1;
+            if (interactive && (cv::waitKey(1) == 27 || window.closed())) return 1;
             continue;
         }
         const cv::Mat image = app::toMat(frame.image);
@@ -83,7 +86,7 @@ int main(int argc, char** argv) try {
                         board.usable ? cv::Scalar(0, 220, 0) : cv::Scalar(0, 0, 255), 2);
             cv::imshow("calibrate", preview);
             const int key = cv::waitKey(1);
-            if (key == 27) return 1;
+            if (key == 27 || window.closed()) return 1;
             capture = key == ' ';
             done = key == 13 || key == 10;
         }
