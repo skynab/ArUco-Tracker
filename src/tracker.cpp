@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "align_marker.h"
 #include "dictionary.h"
 #include "refine_pose.h"
 #include "rotation.h"
@@ -208,27 +209,6 @@ bool inside(const Point2& p, const Quad& q) {
     return cv::pointPolygonTest(polygon, cv::Point2f(float(p.x), float(p.y)), false) >= 0;
 }
 
-// The corner order of `candidate`, among its rotations and both windings, that lies closest
-// to `expected`; also returns the mean corner distance.
-std::pair<Quad, double> align(const Quad& candidate, const Quad& expected) {
-    Quad best{};
-    double bestError = std::numeric_limits<double>::infinity();
-    for (int direction : {1, -1})
-        for (int start = 0; start < 4; ++start) {
-            Quad q;
-            double error = 0;
-            for (int k = 0; k < 4; ++k) {
-                q[k] = candidate[((start + direction * k) % 4 + 4) % 4];
-                error += distance(q[k], expected[k]);
-            }
-            if (error < bestError) {
-                bestError = error;
-                best = q;
-            }
-        }
-    return {best, bestError / 4};
-}
-
 int toOpenCv(CornerRefinement refinement) {
     switch (refinement) {
         case CornerRefinement::None: return cv::aruco::CORNER_REFINE_NONE;
@@ -262,6 +242,8 @@ struct MarkerTracker::Impl {
         Quaternion rotation;
         Quad corners{};
         Point2 velocity;  ///< Pixels per frame, of the centre.
+        Point2 blur;      ///< Its motion blur if it was recovered when last seen, in pixels.
+        double contrast = 0;  ///< White minus black when last decoded, in grey levels.
         std::uint64_t frame = 0;         ///< Last frame seen, decoded or recovered.
         std::uint64_t decodedFrame = 0;  ///< Last frame decoded.
     };
@@ -278,6 +260,7 @@ struct MarkerTracker::Impl {
     float shrink = 1;              ///< How much ArUco3 shrinks images of that size.
     std::unordered_map<int, History> history;
     std::unordered_map<int, BodyHistory> bodyHistory;
+    std::unordered_map<int, MarkerPattern> patterns;  ///< Of the markers seen so far.
     std::vector<Quad> rejected;
     std::vector<BodyObservation> bodies;
     std::uint64_t frame = 0;
@@ -292,7 +275,11 @@ struct MarkerTracker::Impl {
 
     std::optional<MarkerObservation> observe(int id, const Quad& corners, bool unique,
                                              bool recovered, const ICameraModel& camera);
-    void recover(const std::vector<int>& decodedIds, std::vector<MarkerObservation>& observations,
+    const MarkerPattern& pattern(int id);
+    // Whether recovery should look in this frame for a marker that did not decode.
+    bool recoverable(const History& h) const;
+    // Adds the markers that did not decode but whose pattern, smeared by motion, is found.
+    void recover(const cv::Mat& gray, std::vector<MarkerObservation>& observations,
                  const ICameraModel& camera);
     void solveBodies(std::vector<MarkerObservation>& observations, const ICameraModel& camera);
 };
@@ -318,7 +305,7 @@ MarkerTracker::MarkerTracker(const TrackerConfig& config) : impl_(std::make_uniq
     // OpenCV merges outlines whose corners are closer than this share of the perimeter and
     // reports only the largest. At its default of 0.125, a marker's outline merges with that of
     // a white margin with dark surroundings (a phone screen in its bezel, say), so a blurred
-    // marker shows up only as the margin and cannot be recovered. 0.05 was OpenCV's old default.
+    // marker shows up only as the margin. 0.05 was OpenCV's old default.
     parameters.minMarkerDistanceRate = 0.05;
     impl_->config = config;
     impl_->config.bodies = checkedBodies(config.bodies);
@@ -391,67 +378,58 @@ std::optional<MarkerObservation> MarkerTracker::Impl::observe(int id, const Quad
     h.corners = corners;
     h.frame = frame;
     if (!recovered) h.decodedFrame = frame;
+    h.blur = {};
     return o;
 }
 
-void MarkerTracker::Impl::recover(const std::vector<int>& decodedIds,
+const MarkerPattern& MarkerTracker::Impl::pattern(int id) {
+    const auto known = patterns.find(id);
+    if (known != patterns.end()) return known->second;
+    return patterns.emplace(id, MarkerPattern(detector.getDictionary(), id)).first->second;
+}
+
+bool MarkerTracker::Impl::recoverable(const History& h) const {
+    return config.recoveryFrames > 0 && frame - h.frame <= kMaxRecoveryGap &&
+           frame - h.decodedFrame <= static_cast<std::uint64_t>(config.recoveryFrames);
+}
+
+void MarkerTracker::Impl::recover(const cv::Mat& gray,
                                   std::vector<MarkerObservation>& observations,
                                   const ICameraModel& camera) {
-    struct Match {
-        double error;  // mean corner distance from where the marker was heading
-        int id;
-        std::size_t outline;
-        Quad corners;
-    };
-    std::vector<Match> matches;
-    const auto onDecoded = [&](const Point2& p) {
-        return std::any_of(observations.begin(), observations.end(),
-                           [&](const MarkerObservation& o) { return inside(p, o.corners); });
-    };
-    for (const auto& [id, h] : history) {
-        if (std::find(decodedIds.begin(), decodedIds.end(), id) != decodedIds.end() ||
-            frame - h.frame > kMaxRecoveryGap ||
-            frame - h.decodedFrame > static_cast<std::uint64_t>(config.recoveryFrames))
-            continue;
+    std::vector<int> missing;
+    for (const auto& [id, h] : history)
+        if (h.frame != frame && recoverable(h)) missing.push_back(id);
+    std::sort(missing.begin(), missing.end());  // whatever the history's order
+    // Built here, as the loops below run at the same time.
+    std::vector<const MarkerPattern*> missingPatterns;
+    for (const int id : missing) missingPatterns.push_back(&pattern(id));
+    std::vector<std::optional<MarkerAlignment>> alignments(missing.size());
+    const auto alignOne = [&](std::size_t i) {
+        const History& h = history.at(missing[i]);
         const double gap = static_cast<double>(frame - h.frame);
-        Quad expected;
+        MarkerGuess guess;
+        guess.moved = {h.velocity.x * gap, h.velocity.y * gap};
         for (int k = 0; k < 4; ++k)
-            expected[k] = {h.corners[k].x + h.velocity.x * gap, h.corners[k].y + h.velocity.y * gap};
-        const double side = meanEdge(h.corners);
-        const Point2 target = centre(expected);
-        const double radius = 0.5 * side + 0.5 * std::hypot(h.velocity.x, h.velocity.y) * gap;
-        // Outlines near the expected place whose corners fit. Blur widens a marker's outline by
-        // less than 30%; a larger one is usually the white margin around it, which would make
-        // the marker look much nearer than it is.
-        for (std::size_t j = 0; j < rejected.size(); ++j) {
-            const Point2 c = centre(rejected[j]);
-            const double edge = meanEdge(rejected[j]);
-            if (distance(c, target) >= radius || edge < 0.7 * side || edge > 1.3 * side) continue;
-            if (onDecoded(c)) continue;
-            const auto [corners, error] = align(rejected[j], expected);
-            if (error < 0.5 * side) matches.push_back({error, id, j, corners});
-        }
-    }
-
-    // Best fits first, each marker and outline at most once, so that the result does not depend
-    // on the order of the history.
-    std::sort(matches.begin(), matches.end(), [](const Match& a, const Match& b) {
-        return std::tie(a.error, a.id, a.outline) < std::tie(b.error, b.id, b.outline);
+            guess.corners[k] = {h.corners[k].x + guess.moved.x, h.corners[k].y + guess.moved.y};
+        guess.blur = h.blur;
+        guess.contrast = h.contrast;
+        alignments[i] = alignMarker(gray, *missingPatterns[i], guess);
+    };
+    cv::parallel_for_({0, static_cast<int>(missing.size())}, [&](const cv::Range& range) {
+        for (int i = range.start; i < range.end; ++i) alignOne(static_cast<std::size_t>(i));
     });
-    const std::size_t decodedCount = observations.size();
-    std::vector<bool> used(rejected.size(), false);
-    std::unordered_set<int> placed;
-    for (const Match& m : matches) {
-        if (used[m.outline] || placed.count(m.id)) continue;
-        const Point2 c = centre(rejected[m.outline]);
-        const bool onRecovered =
-            std::any_of(observations.begin() + static_cast<std::ptrdiff_t>(decodedCount),
-                        observations.end(),
-                        [&](const MarkerObservation& o) { return inside(c, o.corners); });
-        if (onRecovered) continue;
-        used[m.outline] = true;
-        placed.insert(m.id);
-        if (auto o = observe(m.id, m.corners, true, true, camera)) observations.push_back(*o);
+    for (std::size_t i = 0; i < missing.size(); ++i) {
+        const auto& found = alignments[i];
+        if (!found) continue;
+        const int id = missing[i];
+        const Point2 c = centre(found->corners);
+        if (std::any_of(observations.begin(), observations.end(),
+                        [&](const MarkerObservation& o) { return inside(c, o.corners); }))
+            continue;
+        const auto o = observe(id, found->corners, true, true, camera);
+        if (!o) continue;
+        observations.push_back(*o);
+        history.at(id).blur = found->blur;
     }
 }
 
@@ -711,7 +689,12 @@ std::vector<MarkerObservation> MarkerTracker::process(const ImageView& image,
         if (auto o = impl_->observe(ids[i], toQuad(corners[i]), unique, false, camera))
             observations.push_back(*o);
     }
-    if (config.recoveryFrames > 0) impl_->recover(ids, observations, camera);
+    if (config.recoveryFrames > 0) {
+        for (const MarkerObservation& o : observations)
+            if (const auto h = impl_->history.find(o.id); h != impl_->history.end())
+                h->second.contrast = markerContrast(gray, impl_->pattern(o.id), o.corners);
+        impl_->recover(gray, observations, camera);
+    }
     impl_->solveBodies(observations, camera);
 
     // A marker lost from where it was may have moved further than the search reached.
@@ -733,10 +716,7 @@ std::vector<cv::Rect> MarkerTracker::Impl::searchRegions(cv::Size size) const {
     std::vector<cv::Rect> regions;
     for (const auto& [id, h] : history) {
         const std::uint64_t gap = frame - h.frame;
-        const bool recoverable =
-            config.recoveryFrames > 0 && gap <= kMaxRecoveryGap &&
-            frame - h.decodedFrame <= static_cast<std::uint64_t>(config.recoveryFrames);
-        if (gap != 1 && !recoverable) continue;
+        if (gap != 1 && !recoverable(h)) continue;
         const double dx = h.velocity.x * static_cast<double>(gap);
         const double dy = h.velocity.y * static_cast<double>(gap);
         float left = std::numeric_limits<float>::max(), top = left, right = -left, bottom = -left;
@@ -801,7 +781,7 @@ void MarkerTracker::Impl::detect(const cv::Mat& gray,
 
     detector.detectMarkers(gray, corners, ids, outlines);
     // ArUco3 gives the outlines it could not decode in the shrunk image's pixels, so scale them
-    // back; recovery needs them where the markers are.
+    // back for rejectedCandidates().
     if (config.minMarkerSidePx > 0 && shrink != 1.f) {
         const double sx = static_cast<double>(gray.cols) / cvRound(shrink * gray.cols);
         const double sy = static_cast<double>(gray.rows) / cvRound(shrink * gray.rows);

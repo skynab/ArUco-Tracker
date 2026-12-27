@@ -34,7 +34,7 @@ to use a separate vcpkg checkout instead, as the GitHub Actions workflow does. T
 Other projects' builds may be running on the same machine (MSBuild and `cl.exe` processes that
 are not yours). Leave them alone; they only slow this one down.
 
-Then run the tests, which use ray-traced images and need no camera. There are 35, and with
+Then run the tests, which use ray-traced images and need no camera. There are 36, and with
 `-j 4` they take 30 to 45 seconds; the slowest, `flat_body_ambiguity` and `book_body_ambiguity`,
 ray-trace 36 frames each:
 
@@ -73,8 +73,8 @@ ctest --test-dir build-asan -C Release -j 4 --timeout 600 --output-on-failure
 ```
 
 Every test passed under it, the full set in 12 minutes (with other work on the machine) rather
-than 45 seconds: the sanitizer slows the tests' ray tracer tenfold. CI leaves out the five slowest (`-E
-'ambiguity|history_prevents_flips|recovers_blurred_markers|searches_near_markers'`), about 3
+than 45 seconds: the sanitizer slows the tests' ray tracer tenfold. CI leaves out the six slowest (`-E
+'ambiguity|history_prevents_flips|recovers_blurred_markers|follows_long_motion|searches_near_markers'`), about 3
 minutes; `searches_near_markers` alone took 5.5 minutes under the sanitizer.
 
 ## 2. Drive it without a camera
@@ -190,8 +190,8 @@ window stays on the last image. Markers recovered through blur have orange outli
 To show recovery headless, make a sequence of a marker that is sharp in its first frame and
 smeared in the rest, by more than about one cell, and compare the CSV with and without
 `--recovery-frames=0`: with recovery every frame has a row, with `recovered` set to 1 after the
-first; without it only the first frame has one. Recovery needs a white margin of at least a
-quarter of the marker's side around it.
+first; without it only the first frame has one. Recovery fits the marker's pattern, smeared by
+motion, to the image (`src/align_marker.cpp`), so the smear must be along a straight line.
 
 Pass `--calib=camera.yml` from `calibrate` for real distances; its image size must match the
 camera's, or `track_demo` stops with an error naming both sizes.
@@ -202,15 +202,15 @@ camera's, or `track_demo` stops with an error naming both sizes.
   `microsoft/vcpkg` registry at the commit pinned in `vcpkg.json`.
 - **No Visual Studio found:** install Visual Studio or its Build Tools with the "Desktop
   development with C++" workload, which includes CMake and vcpkg.
-- **A recovered marker looks much nearer than it is:** the tracker took the outline of its white
-  margin for the marker. It accepts outlines up to 1.3 times the marker's size to prevent this;
-  check `minMarkerDistanceRate` in `src/tracker.cpp` is still 0.05, or OpenCV merges the two
-  outlines and reports only the margin's.
+- **`follows_long_motion` or `recovers_blurred_markers` fails:** recovery loses a blurred marker, or
+  follows something else. The thresholds at the top of `src/align_marker.cpp` decide what counts
+  as the marker: its correlation with the pattern, its contrast, and a smear no longer than its
+  motion allows. Loosening them finds more, but also more markers that have gone.
 - **`smallest_marker_side` fails after an OpenCV upgrade:** `minMarkerSidePx` relies on how
   OpenCV 4.14's ArUco3 mode behaves: corners are wrong when it shrinks the image to more than
   1/sqrt(2) of its size, and the outlines it could not decode come back in the shrunk image's
-  pixels, which `process()` in `src/tracker.cpp` scales back. If OpenCV now scales them itself,
-  recovery with the setting on finds nothing; remove the scaling.
+  pixels, which `detect()` in `src/tracker.cpp` scales back for `rejectedCandidates()`. If OpenCV
+  now scales them itself, remove the scaling.
 - **`searches_near_markers` fails:** if marker 9 is found before frame 5, the frames in between
   searched the whole image, so `searchRegions()` in `src/tracker.cpp` fell back to it; if the
   moving marker's corners differ, its region was too tight for the threshold windows.

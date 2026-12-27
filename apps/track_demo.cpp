@@ -134,7 +134,7 @@ struct Controls {
     std::size_t dictionary = 0;
     CornerRefinement refinement = CornerRefinement::Subpixel;
     int thresholdWindowMax = 23;
-    int recoveryFrames = 10, recoveryWhenOn = 10;
+    int recoveryFrames = 90, recoveryWhenOn = 90;
     std::optional<double> exposure;  ///< Power of two in seconds; nullopt is automatic.
     std::optional<double> gain;      ///< nullopt is the camera's own.
     bool smooth = false, showRejected = false, showHelp = true, paused = false;
@@ -255,7 +255,7 @@ int main(int argc, char** argv) try {
             "{size-mm          | 50       | measured marker side length }"
             "{refine           | subpixel | corner refinement: none, subpixel, contour or apriltag }"
             "{threshold-window | 23       | largest adaptive-threshold window in pixels; larger finds more blurred markers but is slower }"
-            "{recovery-frames  | 10       | follow a marker through this many blurred frames; 0 turns it off }"
+            "{recovery-frames  | 90       | follow a marker through up to this many blurred frames; 0 turns it off }"
             "{min-side         | 0        | smallest marker side in pixels to look for; from 58, detection is faster but misses smaller markers }"
             "{search-every     | 1        | search the whole image every this many frames, and in between only near the markers found; faster, but new markers wait for the next whole search }"
             "{exposure         | auto     | webcam exposure: auto, or a power of two in seconds such as -7 for 1/128 s }"
